@@ -11,7 +11,7 @@
     <div class="list-header">
         <div>
             {{ if .ColID }}
-            <span class="result-count" style="font-size: 16px;"><i class="fa-solid fa-folder-open"></i> 正在查看: <span style="color:#10b981; margin-left: 5px;">{{ .ColName }}</span>（共 {{ .TotalCount }} 首）</span>
+            <span class="result-count" style="font-size: 16px;"><i class="fa-solid fa-folder-open"></i> 正在查看: <span style="color:var(--primary-color, #10b981); margin-left: 5px;">{{ .ColName }}</span>（共 {{ .TotalCount }} 首）</span>
             {{ else if eq .SearchType "local_music" }}
             <span class="result-count"><i class="fa-solid fa-music"></i> 本地音乐（共 <span class="count" id="localMusicPageTotal">{{ .TotalCount }}</span> 首）</span>
             {{ else }}
@@ -32,7 +32,7 @@
             <button type="button" class="ctrl-btn primary" data-container-kind="collection" data-container-id="{{.ColID}}" title="下载整个本地歌单，包含其他分页" onclick="downloadWholeCollection(this)"><i class="fa-solid fa-cloud-arrow-down"></i> {{ if eq .CollectionContentType "album" }}下载整张专辑{{ else }}下载整个歌单{{ end }}</button>
             {{ else if and .ImportCollection .ImportCollection.Enabled }}
             <button type="button" class="ctrl-btn primary"
-                    data-container-kind="{{.ImportCollection.ContentType}}" data-container-id="{{.ImportCollection.ExternalID}}" data-container-source="{{.ImportCollection.Source}}" data-container-link="{{.ImportCollection.Link}}"
+                    data-container-kind="{{.ImportCollection.ContentType}}" data-container-id="{{.ImportCollection.ExternalID}}" data-container-source="{{.ImportCollection.Source}}" data-container-link="{{.ImportCollection.Link}}" data-creator="{{.ImportCollection.Creator}}"
                     title="获取完整曲目并加入下载队列，包含所有分页" onclick="downloadWholeCollection(this)">
                 <i class="fa-solid fa-cloud-arrow-down"></i> {{ if eq .ImportCollection.ContentType "album" }}下载整张专辑{{ else }}下载整个歌单{{ end }}
             </button>
@@ -131,7 +131,7 @@
         <div class="batch-info">
             <div>
                 <label><input type="checkbox" id="select-all-checkbox" onchange="toggleSelectAll(this)"> 全选</label>
-                <span style="margin-left: 5px; color: #718096; font-size:12px;">已选 <span id="selected-count" style="color: #10b981; font-weight: bold;">0</span></span>
+                <span style="margin-left: 5px; color: #718096; font-size:12px;">已选 <span id="selected-count" style="color: var(--primary-color, #10b981); font-weight: bold;">0</span></span>
             </div>
             {{ if not $isLocalMusicPage }}
             <button class="btn-pill btn-pill-warn" onclick="selectInvalidSongs()">
@@ -199,10 +199,10 @@
 
             <div class="cover-wrapper">
                 {{ if .Cover }}
-                    <img src="{{ .Cover }}" alt="{{ .Name }}" loading="lazy" onerror="this.src='https://via.placeholder.com/150?text=Music'">
+                    <img src="{{ .Cover }}" alt="{{ .Name }}" loading="lazy" onerror="this.onerror=null;this.src='data:image/svg+xml,%3Csvg xmlns=%22http://www.w3.org/2000/svg%22 viewBox=%220 0 120 120%22%3E%3Crect width=%22120%22 height=%22120%22 rx=%2216%22 fill=%22%23eef2f5%22/%3E%3Ccircle cx=%2260%22 cy=%2260%22 r=%2234%22 fill=%22none%22 stroke=%22%23cbd5e1%22 stroke-width=%222%22/%3E%3Ccircle cx=%2260%22 cy=%2260%22 r=%2211%22 fill=%22%2310b981%22/%3E%3C/svg%3E'">
                 {{ else }}
-                    <div style="width:100%;height:100%;display:flex;align-items:center;justify-content:center;color:#ccc;font-size:24px;">🎵</div>
-                    <img src="https://via.placeholder.com/150?text=Music" style="display:none;">
+                    <div class="cover-fallback" aria-hidden="true">🎵</div>
+                    <img src="data:image/svg+xml,%3Csvg xmlns=%22http://www.w3.org/2000/svg%22 viewBox=%220 0 120 120%22%3E%3Crect width=%22120%22 height=%22120%22 rx=%2216%22 fill=%22%23eef2f5%22/%3E%3Ccircle cx=%2260%22 cy=%2260%22 r=%2234%22 fill=%22none%22 stroke=%22%23cbd5e1%22 stroke-width=%222%22/%3E%3Ccircle cx=%2260%22 cy=%2260%22 r=%2211%22 fill=%22%2310b981%22/%3E%3C/svg%3E" style="display:none;">
                 {{ end }}
             </div>
             <div class="song-info">
@@ -258,7 +258,18 @@
                     <i class="fa-solid fa-play"></i>
                 </button>
 
+                {{ if not $isLocalSong }}
+                <a href="{{$.Root}}/download?id={{.ID}}&source={{.Source}}&name={{.Name}}&artist={{.Artist}}&album={{urlquery .Album}}&cover={{urlquery .Cover}}&extra={{urlquery (tojson .Extra)}}&duration={{.Duration}}"
+                   id="dl-{{.ID}}" class="btn-circle btn-dl btn-download btn-primary-download" title="保存到本地目录" target="_blank" rel="noopener">
+                    <i class="fa-solid fa-download"></i>
+                </a>
+                {{ end }}
+
                 {{ if $isLocalMusicPage }}
+                <button type="button" class="btn-circle btn-dl btn-reveal-local" title="打开文件目录"
+                        aria-label="打开文件目录：{{.Name}}" onclick="revealLocalMusicFileFromButton(this)">
+                    <i class="fa-solid fa-folder-open"></i>
+                </button>
                 <button type="button" class="btn-circle btn-fav" title="收藏到自制歌单"
                         onclick="openAddToCollectionModal(this)">
                     <i class="fa-regular fa-heart"></i>
@@ -303,6 +314,12 @@
                 {{ end }}
 
                 {{ if not $isLocalMusicPage }}
+                {{ if $isLocalSong }}
+                <button type="button" class="btn-circle btn-dl btn-reveal-local" title="打开文件目录"
+                        aria-label="打开文件目录：{{.Name}}" onclick="revealLocalMusicFileFromButton(this)">
+                    <i class="fa-solid fa-folder-open"></i>
+                </button>
+                {{ end }}
                 {{ if or (not $isLocalSong) (ne $.ColID "") }}
                 <button type="button" class="btn-circle btn-switch" title="换源"
                         onclick="switchSource(this)">
@@ -329,12 +346,6 @@
                         <i class="fa-solid fa-ellipsis" aria-hidden="true"></i>
                     </button>
                     <div class="action-more-menu" role="menu" hidden>
-                        {{ if not $isLocalSong }}
-                        <a href="{{$.Root}}/download?id={{.ID}}&source={{.Source}}&name={{.Name}}&artist={{.Artist}}&album={{urlquery .Album}}&cover={{urlquery .Cover}}&extra={{urlquery (tojson .Extra)}}&duration={{.Duration}}"
-                           id="dl-{{.ID}}" class="btn-circle btn-dl btn-download" title="保存到本地目录" target="_blank" rel="noopener">
-                            <i class="fa-solid fa-download"></i>
-                        </a>
-                        {{ end }}
                         {{ if not $isLocalSong }}
                         <a href="{{$.Root}}/download?id={{.ID}}&source={{.Source}}&name={{.Name}}&artist={{.Artist}}&album={{urlquery .Album}}&cover={{urlquery .Cover}}&extra={{urlquery (tojson .Extra)}}"
                            id="browser-dl-{{.ID}}" class="btn-circle btn-dl btn-browser-download" title="浏览器下载" target="_blank" rel="noopener">
@@ -407,11 +418,11 @@
         </button>
     </div>
     {{ end }}
-{{ else if .Keyword }}
+{{ else if and .Keyword (not .Playlists) }}
     {{ if not .Error }}
     <div class="no-results">
         <i class="fa-solid fa-music" style="font-size: 40px; margin-bottom: 10px; display:block;"></i>
-        <p>未找到符合条件的资源</p>
+        <p>{{ if .PlaylistCategoryCurrent }}“{{ with .PlaylistCategoryCurrent }}{{ .SourceName }} · {{ .CategoryName }}{{ end }}”下暂无歌单{{ else }}未找到符合条件的资源{{ end }}</p>
     </div>
     {{ end }}
 {{ end }}

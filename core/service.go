@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"os"
 	"os/exec"
@@ -501,20 +502,21 @@ func GetRecommendSourceNames() []string {
 }
 
 func GetDownloadFunc(source string) func(*model.Song) (string, error) {
+	return GetDownloadFuncWithQuality(source, "")
+}
+
+// GetDownloadFuncWithQuality returns a download resolver that applies an
+// explicit quality when provided, a per-song quality override when present, or
+// the configured default quality. If that tier is unavailable for the song,
+// playback falls back through lower tiers in the source's declared order.
+func GetDownloadFuncWithQuality(source, requestedQuality string) func(*model.Song) (string, error) {
 	c := CM.Get(source)
+	if provider, ok := audioQualityProviderForSource(source, c); ok {
+		return func(song *model.Song) (string, error) {
+			return downloadURLWithQualityFallback(provider, song, requestedQuality)
+		}
+	}
 	switch source {
-	case "netease":
-		return netease.New(c).GetDownloadURL
-	case "qq":
-		return qq.New(c).GetDownloadURL
-	case "kugou":
-		return kugou.New(c).GetDownloadURL
-	case "kuwo":
-		return kuwo.New(c).GetDownloadURL
-	case "migu":
-		return migu.New(c).GetDownloadURL
-	case "soda":
-		return NewSodaClient(c).GetDownloadURL
 	case "bilibili":
 		return bilibili.New(c).GetDownloadURL
 	case "fivesing":
@@ -523,12 +525,6 @@ func GetDownloadFunc(source string) func(*model.Song) (string, error) {
 		return jamendo.New(c).GetDownloadURL
 	case "joox":
 		return joox.New(c).GetDownloadURL
-	case "qianqian":
-		return qianqian.New(c).GetDownloadURL
-	case "apple":
-		return apple.New(c).GetDownloadURL
-	case "spotify":
-		return spotify.New(c).GetDownloadURL
 	default:
 		return nil
 	}
@@ -845,6 +841,42 @@ func GetOriginalLink(source, id, typeStr string) string {
 	return ""
 }
 
+// sourceCookieHostSuffixes 限定各音源的 Cookie 只能发往对应平台的域名。
+// 播放直链或封面地址可能来自 CDN，但绝不能把登录 Cookie 带到任意外部主机。
+var sourceCookieHostSuffixes = map[string][]string{
+	"apple":    {"apple.com"},
+	"bilibili": {"bilibili.com", "bilivideo.com", "bilivideo.cn", "biliapi.net", "hdslb.com"},
+	"fivesing": {"5sing.com", "kugou.com"},
+	"jamendo":  {"jamendo.com", "jamendo.net"},
+	"joox":     {"joox.com", "jooxcdn.com"},
+	"kugou":    {"kugou.com", "kugou.net", "kgimg.com"},
+	"kuwo":     {"kuwo.cn", "kuwo.com", "kwcdn.com"},
+	"migu":     {"migu.cn", "migumusic.com", "12530.com"},
+	"netease":  {"163.com", "126.net", "127.net", "netease.com"},
+	"qianqian": {"taihe.com", "91q.com", "baidu.com", "bdstatic.com", "bdimg.com"},
+	"qq":       {"qq.com", "qqmusic.qq.com", "tencentmusic.com", "gtimg.cn", "qpic.cn"},
+	"soda":     {"douyin.com", "douyinvod.com", "douyinpic.com", "douyinstatic.com", "qishui.com", "bytecdn.cn", "bytecdntp.com", "pstatp.com", "byteimg.com", "snssdk.com", "ibytedtos.com"},
+}
+
+func sourceCookieHostAllowed(source, host string) bool {
+	source = strings.ToLower(strings.TrimSpace(source))
+	host = strings.ToLower(strings.TrimSuffix(strings.TrimSpace(host), "."))
+	if source == "" || host == "" || net.ParseIP(host) != nil {
+		return false
+	}
+	for _, suffix := range sourceCookieHostSuffixes[source] {
+		if host == suffix || strings.HasSuffix(host, "."+suffix) {
+			return true
+		}
+	}
+	return false
+}
+
+// SourceReferer 返回该音源请求使用的 Referer；没有时返回空串。
+func SourceReferer(source string) string {
+	return playbackReferer(source)
+}
+
 func BuildSourceRequest(method, urlStr, source, rangeHeader string) (*http.Request, error) {
 	req, err := http.NewRequest(method, urlStr, nil)
 	if err != nil {
@@ -867,7 +899,7 @@ func BuildSourceRequest(method, urlStr, source, rangeHeader string) (*http.Reque
 	if source == "qq" {
 		req.Header.Set("Referer", "http://y.qq.com")
 	}
-	if cookie := CM.Get(source); cookie != "" && source != "spotify" {
+	if cookie := CM.Get(source); cookie != "" && source != "spotify" && sourceCookieHostAllowed(source, req.URL.Hostname()) {
 		req.Header.Set("Cookie", cookie)
 	}
 	return req, nil
@@ -1113,7 +1145,9 @@ func OpenBrowser(url string) {
 }
 
 func GetAllSourceNames() []string {
-	return []string{"netease", "qq", "kugou", "kuwo", "migu", "fivesing", "jamendo", "joox", "qianqian", "soda", "bilibili", "apple", "spotify", "local"}
+	// UI surfaces share this order: catalog/download coverage first, then
+	// quality-capable and niche sources, with local files last.
+	return []string{"netease", "qq", "kugou", "kuwo", "migu", "soda", "apple", "spotify", "qianqian", "joox", "bilibili", "fivesing", "jamendo", "local"}
 }
 
 func GetPlaylistSourceNames() []string {
@@ -1367,6 +1401,9 @@ func normalizeCoverMime(coverMime string) string {
 	}
 	if strings.Contains(coverMime, "webp") {
 		return "image/webp"
+	}
+	if strings.Contains(coverMime, "avif") {
+		return "image/avif"
 	}
 	if strings.Contains(coverMime, "gif") {
 		return "image/gif"
@@ -1780,17 +1817,21 @@ func embedAudioMetadataByFFmpeg(audioData []byte, ext, title, artist, album, lyr
 	inPath := inFile.Name()
 	defer os.Remove(inPath)
 	if _, err := inFile.Write(audioData); err != nil {
-		inFile.Close()
+		_ = inFile.Close()
 		return nil, err
 	}
-	inFile.Close()
+	if err := inFile.Close(); err != nil {
+		return nil, err
+	}
 
 	outFile, err := os.CreateTemp("", "gomusicdl-out-*"+"."+ext)
 	if err != nil {
 		return nil, err
 	}
 	outPath := outFile.Name()
-	outFile.Close()
+	if err := outFile.Close(); err != nil {
+		return nil, err
+	}
 	defer os.Remove(outPath)
 
 	args := []string{"-y", "-hide_banner", "-loglevel", "error", "-i", inPath}
@@ -1798,10 +1839,7 @@ func embedAudioMetadataByFFmpeg(audioData []byte, ext, title, artist, album, lyr
 	hasCover := len(coverData) > 0
 	coverPath := ""
 	if hasCover {
-		coverExt := ".jpg"
-		if strings.Contains(coverMime, "png") {
-			coverExt = ".png"
-		}
+		coverExt := ffmpegCoverFileExtension(coverMime)
 		coverFile, err := os.CreateTemp("", "gomusicdl-cover-*"+coverExt)
 		if err != nil {
 			return nil, err
@@ -1809,25 +1847,32 @@ func embedAudioMetadataByFFmpeg(audioData []byte, ext, title, artist, album, lyr
 		coverPath = coverFile.Name()
 		defer os.Remove(coverPath)
 		if _, err := coverFile.Write(coverData); err != nil {
-			coverFile.Close()
+			_ = coverFile.Close()
 			return nil, err
 		}
-		coverFile.Close()
+		if err := coverFile.Close(); err != nil {
+			return nil, err
+		}
 		args = append(args, "-i", coverPath)
 	}
 
 	if hasCover {
 		args = append(args, "-map", "0:a:0", "-map", "1:v:0")
+	} else if ext == "flac" {
+		// Keep existing attached covers when rewriting FLAC lyrics.
+		args = append(args, "-map", "0", "-c:v", "copy")
 	} else {
-		args = append(args, "-map", "0")
+		args = append(args, "-map", "0:a:0")
 	}
 	args = append(args, "-map_metadata", "0")
 
 	if hasCover {
 		args = append(args, "-c:a", "copy")
-		args = append(args, "-c:v", "copy", "-disposition:v:0", "attached_pic", "-metadata:s:v:0", "title=Album cover", "-metadata:s:v:0", "comment=Cover (front)")
+		// MP4 only accepts a limited set of attached-picture codecs. Soda can
+		// return WebP/AVIF covers, so normalize every non-MP3 cover to MJPEG.
+		args = append(args, "-c:v", "mjpeg", "-pix_fmt", "yuvj420p", "-disposition:v:0", "attached_pic", "-metadata:s:v:0", "title=Album cover", "-metadata:s:v:0", "comment=Cover (front)")
 	} else {
-		args = append(args, "-c", "copy")
+		args = append(args, "-c:a", "copy")
 	}
 
 	if title != "" {
@@ -1850,6 +1895,11 @@ func embedAudioMetadataByFFmpeg(audioData []byte, ext, title, artist, album, lyr
 	if ext == "m4a" || ext == "mp4" {
 		args = append(args, "-movflags", "+faststart")
 	}
+	// The .m4a suffix makes FFmpeg choose the ipod muxer, which rejects FLAC.
+	// Soda lossless streams are FLAC inside MP4, so force the general MP4 muxer.
+	if ext == "m4a" {
+		args = append(args, "-f", "mp4")
+	}
 
 	args = append(args, outPath)
 
@@ -1868,4 +1918,19 @@ func embedAudioMetadataByFFmpeg(audioData []byte, ext, title, artist, album, lyr
 	}
 
 	return finalData, nil
+}
+
+func ffmpegCoverFileExtension(coverMime string) string {
+	switch normalizeCoverMime(coverMime) {
+	case "image/png":
+		return ".png"
+	case "image/webp":
+		return ".webp"
+	case "image/avif":
+		return ".avif"
+	case "image/gif":
+		return ".gif"
+	default:
+		return ".jpg"
+	}
 }

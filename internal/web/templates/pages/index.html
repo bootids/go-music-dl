@@ -16,9 +16,13 @@
     <link rel="stylesheet" href="{{.Root}}/vendor/sakana/sakana.min.css"/>
 </head>
 <body>
+<div id="nav-progress-bar" class="nav-progress-bar" aria-hidden="true"></div>
 
 <!-- 右侧工具栏：设置、历史和本地音乐在所有页面均可使用 -->
 <div class="right-toolbar">
+    <button type="button" id="right-toolbar-toggle" class="right-toolbar-toggle" title="折叠侧边工具栏（可拖动调整位置）" aria-label="折叠侧边工具栏" aria-expanded="true">
+        <i class="fa-solid fa-chevron-right" aria-hidden="true"></i>
+    </button>
     <!-- 功能按钮组 -->
     <div class="rt-btn" onclick="openSystemConfig()" title="系统配置"><i class="fa-solid fa-gear"></i></div>
     <button type="button" id="scheduled-playback-toolbar-button" class="rt-btn rt-btn-scheduled-playback" onclick="openScheduledPlaybackModal()" title="定时停止" aria-label="定时停止" aria-haspopup="dialog" aria-controls="scheduledPlaybackModal">
@@ -28,12 +32,8 @@
     <form id="auth-float-form" class="rt-form" action="{{.Root}}/logout" method="post" title="登录">
         <button id="auth-float-button" type="submit"><i id="auth-float-icon" class="fa-solid fa-right-to-bracket"></i></button>
     </form>
-    <button type="button" class="rt-btn" onclick="openDownloadDirectory()" title="打开下载目录" aria-label="打开下载目录">
-        <i class="fa-solid fa-folder-open"></i>
-    </button>
-    <div class="rt-btn" onclick="openLocalMusicPage()" title="本地音乐"><i class="fa-solid fa-folder-plus"></i></div>
     <button type="button" id="download-records-button" class="rt-btn rt-btn-download-records" onclick="openDownloadRecordsModal()" title="下载管理" aria-label="下载管理">
-        <i class="fa-solid fa-clock-rotate-left"></i>
+        <i class="fa-solid fa-download"></i>
         <span class="rt-download-records-dot" aria-hidden="true"></span><span id="download-queue-badge" class="queue-badge" hidden></span>
     </button>
     <div class="rt-btn" onclick="openPlaybackHistoryModal()" title="播放历史"><i class="fa-solid fa-clock"></i></div>
@@ -84,6 +84,7 @@
     }
 </script>
 
+<script src="{{.Root}}/source-selection.js"></script>
 <script src="{{.Root}}/app.js"></script>
 <script src="{{.Root}}/fork.js"></script>
 {{template "videogen_modal" .}}

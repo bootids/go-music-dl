@@ -115,21 +115,32 @@ func publicWebSettings() core.WebSettings {
 	return settings
 }
 
-// webSettingsPayload 在公开设置上追加运行时状态（不落库）：本机签名器是否可用。
+// webSettingsPayload 在公开设置上追加运行时状态（不落库）：本机签名器是否可用及局域网控制状态。
 type webSettingsPayload struct {
 	core.WebSettings
-	SodaLocalSignerAvailable bool `json:"sodaLocalSignerAvailable"`
-	AppleWrapperConfigured   bool `json:"appleWrapperConfigured"`
-	AppleWrapperEnvOverride  bool `json:"appleWrapperEnvOverride"`
+	SodaLocalSignerAvailable bool                                  `json:"sodaLocalSignerAvailable"`
+	AppleWrapperConfigured   bool                                  `json:"appleWrapperConfigured"`
+	AppleWrapperEnvOverride  bool                                  `json:"appleWrapperEnvOverride"`
+	AudioQualityChoices      map[string][]model.AudioQualityOption `json:"audioQualityChoices"`
+	AudioQualityOptions      map[string][]model.AudioQualityOption `json:"audioQualityOptions"`
+	AudioQualityWarnings     map[string]string                     `json:"audioQualityWarnings,omitempty"`
+	LanControl               LanControlInfo                        `json:"lanControl"`
 }
 
 func publicWebSettingsPayload() webSettingsPayload {
-	return webSettingsPayload{
+	qualityChoices := core.GetAllAudioQualityChoices()
+	qualityOptions, qualityWarnings := core.GetAllAudioQualityOptions()
+	payload := webSettingsPayload{
 		WebSettings:              publicWebSettings(),
 		SodaLocalSignerAvailable: core.LocalSodaSignerAvailable(),
 		AppleWrapperConfigured:   core.AppleWrapperConfigured(),
 		AppleWrapperEnvOverride:  core.AppleWrapperEnvOverride(),
+		AudioQualityChoices:      qualityChoices,
+		AudioQualityOptions:      qualityOptions,
+		AudioQualityWarnings:     qualityWarnings,
+		LanControl:               CurrentLanControlInfo(),
 	}
+	return payload
 }
 
 func asciiDownloadFilenameFallback(filename string) string {
@@ -350,7 +361,7 @@ func filterSongsForDisplay(songs []model.Song, settings core.WebSettings) []mode
 
 	filtered := make([]model.Song, 0, len(songs))
 	for _, song := range songs {
-		if settings.FilterShortTracks && song.Duration > 0 && song.Duration < shortPreviewFilterSeconds {
+		if settings.FilterShortTracks && songIsPreview(song) {
 			continue
 		}
 		if settings.FilterVersionKeywords && len(keywords) > 0 {
@@ -371,7 +382,46 @@ func filterSongsForDisplay(songs []model.Song, settings core.WebSettings) []mode
 	return filtered
 }
 
+// songIsPreview reports whether a song is only available as a preview. Some
+// providers expose the full track duration while limiting playback to a
+// VIP-gated sample, so duration alone is not sufficient.
+func songIsPreview(song model.Song) bool {
+	if song.Duration > 0 && song.Duration <= shortPreviewFilterSeconds {
+		return true
+	}
+	return songHasTrueExtra(song, "preview_only") ||
+		songHasTrueExtra(song, "only_vip_playable")
+}
+
+func songHasTrueExtra(song model.Song, key string) bool {
+	value, ok := song.Extra[key]
+	if !ok {
+		return false
+	}
+	enabled, err := strconv.ParseBool(strings.TrimSpace(value))
+	return err == nil && enabled
+}
+
+func isSearchPageRequest(c *gin.Context) bool {
+	if c == nil || c.Request == nil || c.Request.URL == nil {
+		return false
+	}
+	path := strings.TrimRight(c.Request.URL.Path, "/")
+	prefix := strings.TrimRight(RoutePrefix, "/")
+	return path == prefix+"/search"
+}
+
 func renderIndex(c *gin.Context, songs []model.Song, playlists []model.Playlist, q string, selected []string, errMsg string, searchType string, playlistLink string, colID string, colName string, isLocalColPage bool, collectionKind string, importCollection *importCollectionMeta) {
+	explicitSourceSelection, _ := c.Get("SelectedSourcesExplicit")
+	selectedSourcesExplicit := explicitSourceSelection == true
+	if !selectedSourcesExplicit && len(selected) > 0 && !isSearchPageRequest(c) {
+		selectedSourcesExplicit = true
+	}
+	useSelectedSources := len(selected) > 0 || selectedSourcesExplicit
+	if len(selected) == 0 && !useSelectedSources && searchType != "local_music" && colID == "" && !isLocalColPage {
+		selected = defaultSourcesForSearchType(searchType)
+		useSelectedSources = true
+	}
 	allSrc := core.GetAllSourceNames()
 	desc := make(map[string]string)
 	for _, s := range allSrc {
@@ -413,6 +463,9 @@ func renderIndex(c *gin.Context, songs []model.Song, playlists []model.Playlist,
 	topListCurrent, _ := c.Get("TopListCurrent")
 
 	settings := core.GetWebSettings()
+	if settings.FilterShortTracks {
+		songs = markPreviewSongs(songs)
+	}
 	songs = filterSongsForDisplay(songs, settings)
 	defaultPageSize := settings.WebPageSize
 	if defaultPageSize <= 0 {
@@ -483,9 +536,14 @@ func renderIndex(c *gin.Context, songs []model.Song, playlists []model.Playlist,
 		"Keyword":                 q,
 		"AllSources":              allSrc,
 		"DefaultSources":          defaultSourcesForSearchType(searchType),
+		"SongDefaultSources":      core.GetDefaultSourceNames(),
+		"PlaylistDefaultSources":  core.GetPlaylistSourceNames(),
+		"AlbumDefaultSources":     core.GetAlbumSourceNames(),
 		"SourceDescriptions":      desc,
 		"CookieCaptureHints":      cookieCaptureHints(),
 		"Selected":                selected,
+		"SelectedSourcesExplicit": selectedSourcesExplicit,
+		"UseSelectedSources":      useSelectedSources,
 		"Error":                   errMsg,
 		"SearchType":              searchType,
 		"ShowDetailBack":          isDetailPagePath(c.Request.URL.Path),
@@ -530,6 +588,7 @@ func NormalizeBasePath(p string) string {
 type StartOptions struct {
 	ShouldOpenBrowser bool
 	DisableAuth       bool
+	DesktopMode       bool
 	ListenHost        string
 	BasePath          string
 }
@@ -541,12 +600,14 @@ func Start(port string, shouldOpenBrowser bool, basePath string) {
 func StartDesktop(port string) {
 	StartWithOptions(port, StartOptions{
 		DisableAuth: true,
+		DesktopMode: true,
 		ListenHost:  "127.0.0.1",
 	})
 }
 
 func StartWithOptions(port string, opts StartOptions) {
 	RoutePrefix = NormalizeBasePath(opts.BasePath)
+	localDownloadAuthBypass.Store(opts.DisableAuth)
 	core.CM.Load()
 	if !opts.DisableAuth {
 		settings, err := core.GetWebAuthSettings()
@@ -565,6 +626,9 @@ func StartWithOptions(port string, opts StartOptions) {
 	gin.SetMode(gin.ReleaseMode)
 	r := gin.Default()
 	r.Use(corsMiddleware(), gzipMiddleware())
+	if opts.DesktopMode {
+		r.Use(desktopLANGuardMiddleware())
+	}
 
 	tmpl := template.Must(template.New("").Funcs(template.FuncMap{
 		"artistTokens":       splitArtistTokens,
@@ -592,11 +656,12 @@ func StartWithOptions(port string, opts StartOptions) {
 	})
 
 	videoDir := "data/video_output"
-	os.MkdirAll(videoDir, 0755)
+	_ = os.MkdirAll(videoDir, 0755)
 
 	api := r.Group(RoutePrefix)
 
 	RegisterAIRoutes(api)
+	RegisterRemoteControlRoutes(api)
 
 	api.GET("/healthz", func(c *gin.Context) {
 		c.JSON(http.StatusOK, gin.H{
@@ -611,6 +676,7 @@ func StartWithOptions(port string, opts StartOptions) {
 	api.GET("/videogen.css", func(c *gin.Context) { c.FileFromFS("templates/static/css/videogen.css", http.FS(templateFS)) })
 	api.GET("/videogen.js", func(c *gin.Context) { c.FileFromFS("templates/static/js/videogen.js", http.FS(templateFS)) })
 	api.GET("/app.js", func(c *gin.Context) { c.FileFromFS("templates/static/js/app.js", http.FS(templateFS)) })
+	api.GET("/source-selection.js", func(c *gin.Context) { c.FileFromFS("templates/static/js/source-selection.js", http.FS(templateFS)) })
 	vendorAssets, err := embeddedVendorFS()
 	if err != nil {
 		panic(fmt.Sprintf("load embedded vendor assets: %v", err))
@@ -647,6 +713,7 @@ func StartWithOptions(port string, opts StartOptions) {
 			c.JSON(http.StatusBadRequest, gin.H{"error": "invalid settings payload"})
 			return
 		}
+		previousLAN := core.GetWebSettings().LanControlEnabled
 		if err := core.SaveWebSettings(req); err != nil {
 			status := http.StatusInternalServerError
 			if errors.Is(err, core.ErrInvalidWebSettings) {
@@ -655,7 +722,18 @@ func StartWithOptions(port string, opts StartOptions) {
 			c.JSON(status, gin.H{"error": err.Error()})
 			return
 		}
-		c.JSON(200, publicWebSettingsPayload())
+		saved := core.GetWebSettings()
+		notifyDesktopSettingsObserver(saved)
+		payload := publicWebSettingsPayload()
+		if opts.DesktopMode && saved.LanControlEnabled != previousLAN {
+			payload.LanControl.Listening = saved.LanControlEnabled
+			nextLAN := saved.LanControlEnabled
+			go func() {
+				time.Sleep(120 * time.Millisecond)
+				requestDesktopLANRebind(nextLAN)
+			}()
+		}
+		c.JSON(200, payload)
 	})
 	configAPI.POST("/open_download_dir", openDownloadDirectoryHandler)
 	registerForkRoutes(api, configAPI)
@@ -674,6 +752,17 @@ func StartWithOptions(port string, opts StartOptions) {
 	}
 	RegisterDownloadQueueRoutes(api, queue)
 
+	queueContext, stopQueue := context.WithCancel(context.Background())
+	defer stopQueue()
+	if opts.DesktopMode {
+		if err := queue.Start(queueContext, processQueuedDownload); err != nil {
+			fmt.Fprintf(os.Stderr, "Start download queue: %v\n", err)
+			return
+		}
+		serveDesktopWithLANControl(r, port)
+		return
+	}
+
 	listenAddr := opts.ListenHost + ":" + port
 	listener, err := net.Listen("tcp", listenAddr)
 	if err != nil {
@@ -685,8 +774,6 @@ func StartWithOptions(port string, opts StartOptions) {
 		return
 	}
 
-	queueContext, stopQueue := context.WithCancel(context.Background())
-	defer stopQueue()
 	if err := queue.Start(queueContext, processQueuedDownload); err != nil {
 		_ = listener.Close()
 		fmt.Fprintf(os.Stderr, "Start download queue: %v\n", err)

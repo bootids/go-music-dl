@@ -99,6 +99,9 @@ func TestWebSettingsDefaultAndPersist(t *testing.T) {
 	if defaults.DownloadFilenameTemplate != DefaultDownloadFilenameTemplate {
 		t.Fatalf("default DownloadFilenameTemplate mismatch: got %q want %q", defaults.DownloadFilenameTemplate, DefaultDownloadFilenameTemplate)
 	}
+	if defaults.DefaultAudioQuality != DefaultAudioQuality {
+		t.Fatalf("default DefaultAudioQuality mismatch: got %q want %q", defaults.DefaultAudioQuality, DefaultAudioQuality)
+	}
 	if defaults.WebDAVEnabled {
 		t.Fatalf("default WebDAVEnabled should be false")
 	}
@@ -197,6 +200,7 @@ func TestWebSettingsDefaultAndPersist(t *testing.T) {
 		CliPageSize:              120,
 		DownloadConcurrency:      5,
 		DownloadTipDuration:      15,
+		DefaultAudioQuality:      "MASTER",
 		AutoCheckUpdate:          false,
 		AutoSwitchInvalidSources: false,
 		AutoCacheOnPlay:          true,
@@ -239,6 +243,8 @@ func TestWebSettingsDefaultAndPersist(t *testing.T) {
 		CliPageSize:              120,
 		DownloadConcurrency:      5,
 		DownloadTipDuration:      15,
+		DefaultAudioQuality:      "master",
+		AudioQualityDefaults:     defaultAudioQualityDefaults(),
 		AutoCheckUpdate:          false,
 		AutoSwitchInvalidSources: false,
 		AutoCacheOnPlay:          true,
@@ -260,6 +266,9 @@ func TestWebSettingsDefaultAndPersist(t *testing.T) {
 		ShortcutSeekForward:      "Ctrl+Shift+ArrowRight",
 		LyricFontFamily:          "pingfang",
 		LyricFontSize:            28,
+		ThemeMode:                DefaultThemeMode,
+		AccentColor:              DefaultAccentColor,
+		LyricHighlightColor:      DefaultLyricHighlightColor,
 		// 未配置远程签名器时保持为空 = 使用本机签名器；空 Token 保存时保留已保存的值。
 		SodaSignerToken:   "",
 		AppleAudioQuality: "alac",
@@ -296,6 +305,9 @@ func TestWebSettingsDefaultAndPersist(t *testing.T) {
 	}
 	if got.DownloadConcurrency != DefaultWebConcurrency {
 		t.Fatalf("custom save should fallback DownloadConcurrency to default: got %d want %d", got.DownloadConcurrency, DefaultWebConcurrency)
+	}
+	if got.DefaultAudioQuality != DefaultAudioQuality {
+		t.Fatalf("custom save should fallback DefaultAudioQuality to default: got %q want %q", got.DefaultAudioQuality, DefaultAudioQuality)
 	}
 	if got.DownloadTipDuration != DefaultDownloadTipDuration {
 		t.Fatalf("custom save should fallback DownloadTipDuration to default: got %d want %d", got.DownloadTipDuration, DefaultDownloadTipDuration)
@@ -379,8 +391,82 @@ func TestWebSettingsLegacyPayloadUsesCurrentSwitchDefaults(t *testing.T) {
 	if got.DownloadLyricsToLocal {
 		t.Fatalf("legacy settings should default DownloadLyricsToLocal to false: %#v", got)
 	}
+	// 直传开关是新增字段：老数据反序列化后必须是 false，与旧行为兼容。
+	if got.WebDAVDirectOnly {
+		t.Fatalf("legacy settings should default WebDAVDirectOnly to false: %#v", got)
+	}
+	if got.BluetoothLyric {
+		t.Fatalf("legacy settings should default BluetoothLyric to false: %#v", got)
+	}
 	if got.ShortcutPlayPause != DefaultShortcutPlayPause || got.LyricFontFamily != DefaultLyricFontFamily || got.LyricFontSize != DefaultLyricFontSize {
 		t.Fatalf("legacy settings should receive playback setting defaults: %#v", got)
+	}
+	if got.ThemeMode != DefaultThemeMode || got.AccentColor != DefaultAccentColor || got.LyricHighlightColor != DefaultLyricHighlightColor {
+		t.Fatalf("legacy settings should receive appearance defaults: %#v", got)
+	}
+	if got.DefaultAudioQuality != DefaultAudioQuality {
+		t.Fatalf("legacy settings should receive audio quality default: %#v", got)
+	}
+}
+
+func TestDefaultAudioQualityNormalization(t *testing.T) {
+	tests := []struct {
+		input string
+		want  string
+	}{
+		{input: "", want: DefaultAudioQuality},
+		{input: "320k", want: "high"},
+		{input: "FLAC", want: "lossless"},
+		{input: "auto", want: "auto"},
+		{input: "invalid", want: DefaultAudioQuality},
+	}
+	for _, test := range tests {
+		if got := normalizeDefaultAudioQuality(test.input); got != test.want {
+			t.Fatalf("normalizeDefaultAudioQuality(%q) = %q, want %q", test.input, got, test.want)
+		}
+	}
+}
+
+func TestDefaultAudioQualityIncludesEveryQualitySource(t *testing.T) {
+	defaults := defaultAudioQualityDefaults()
+	for _, source := range audioQualitySourceNames {
+		if _, ok := defaults[source]; !ok {
+			t.Fatalf("default audio quality is missing source %q", source)
+		}
+	}
+}
+
+func TestWebSettingsAppearanceNormalizationAndPersist(t *testing.T) {
+	baseDir := t.TempDir()
+	t.Setenv("MUSIC_DL_CONFIG_DB", filepath.Join(baseDir, "data", "settings.db"))
+	t.Setenv("MUSIC_DL_COOKIE_FILE", filepath.Join(baseDir, "data", "cookies.json"))
+	resetConfigStateForTest()
+	t.Cleanup(resetConfigStateForTest)
+
+	normalized := normalizeWebSettings(WebSettings{
+		ThemeMode:           "SYSTEM",
+		AccentColor:         " #AABBCC ",
+		LyricHighlightColor: "#12ef09",
+	})
+	if normalized.ThemeMode != "system" || normalized.AccentColor != "#aabbcc" || normalized.LyricHighlightColor != "#12ef09" {
+		t.Fatalf("appearance normalization mismatch: %#v", normalized)
+	}
+
+	invalid := normalizeWebSettings(WebSettings{
+		ThemeMode:           "sepia",
+		AccentColor:         "red;display:none",
+		LyricHighlightColor: "#fff",
+	})
+	if invalid.ThemeMode != DefaultThemeMode || invalid.AccentColor != DefaultAccentColor || invalid.LyricHighlightColor != DefaultLyricHighlightColor {
+		t.Fatalf("invalid appearance should fall back to defaults: %#v", invalid)
+	}
+
+	if err := SaveWebSettings(normalized); err != nil {
+		t.Fatalf("save appearance settings: %v", err)
+	}
+	got := GetWebSettings()
+	if got.ThemeMode != "system" || got.AccentColor != "#aabbcc" || got.LyricHighlightColor != "#12ef09" {
+		t.Fatalf("saved appearance mismatch: %#v", got)
 	}
 }
 
@@ -581,5 +667,38 @@ func TestWebAuthSettingsDefaultAndPersist(t *testing.T) {
 	}
 	if got.Username != DefaultWebAuthUsername {
 		t.Fatalf("normalized Username = %q, want %q", got.Username, DefaultWebAuthUsername)
+	}
+}
+
+func TestDesktopTrayAndLanControlSettingsPersistence(t *testing.T) {
+	t.Setenv("MUSIC_DL_CONFIG_DB", filepath.Join(t.TempDir(), "settings.db"))
+	_ = CloseConfigDB()
+	t.Cleanup(func() {
+		_ = CloseConfigDB()
+	})
+
+	defaults := GetWebSettings()
+	if !defaults.CloseToTray {
+		t.Fatalf("default CloseToTray = false, want true")
+	}
+	if defaults.AutoStart || defaults.StartMinimized || defaults.LanControlEnabled || defaults.NormalizePlaybackVolume {
+		t.Fatalf("unexpected non-default desktop/LAN flags: %+v", defaults)
+	}
+
+	defaults.CloseToTray = false
+	defaults.AutoStart = true
+	defaults.StartMinimized = true
+	defaults.LanControlEnabled = true
+	defaults.NormalizePlaybackVolume = true
+	if err := SaveWebSettings(defaults); err != nil {
+		t.Fatalf("SaveWebSettings: %v", err)
+	}
+
+	got := GetWebSettings()
+	if got.CloseToTray {
+		t.Fatalf("saved CloseToTray = true, want false")
+	}
+	if !got.AutoStart || !got.StartMinimized || !got.LanControlEnabled || !got.NormalizePlaybackVolume {
+		t.Fatalf("saved desktop/LAN/normalization flags not persisted: %+v", got)
 	}
 }

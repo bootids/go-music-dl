@@ -209,6 +209,33 @@ func TestOpenDownloadDirectoryReportsLauncherFailure(t *testing.T) {
 	}
 }
 
+func TestLaunchOpenDownloadFileUsesNativeSelectionWhenAvailable(t *testing.T) {
+	original := revealDownloadFileInShell
+	t.Cleanup(func() {
+		revealDownloadFileInShell = original
+	})
+
+	var openedPath string
+	revealDownloadFileInShell = func(path string) (bool, error) {
+		openedPath = path
+		return true, nil
+	}
+	path := filepath.Join(t.TempDir(), "Artist", "Song with spaces.m4a")
+	if err := launchOpenDownloadFile(path); err != nil {
+		t.Fatalf("launchOpenDownloadFile: %v", err)
+	}
+	if openedPath != path {
+		t.Fatalf("native reveal path = %q, want %q", openedPath, path)
+	}
+
+	revealDownloadFileInShell = func(string) (bool, error) {
+		return true, errors.New("shell selection failed")
+	}
+	if err := launchOpenDownloadFile(path); err == nil || !strings.Contains(err.Error(), "shell selection failed") {
+		t.Fatalf("native reveal error = %v, want propagated failure", err)
+	}
+}
+
 func TestOpenDownloadDirectoryCommand(t *testing.T) {
 	tests := []struct {
 		goos    string
@@ -254,11 +281,11 @@ func TestOpenDownloadDirectoryUIEntries(t *testing.T) {
 		t.Fatalf("read app.js: %v", err)
 	}
 
-	if strings.Count(string(indexContent), `onclick="openDownloadDirectory()"`) != 1 {
-		t.Fatal("index.html should expose exactly one open-download-directory toolbar entry")
+	if strings.Count(string(indexContent), `onclick="openDownloadDirectory()"`) != 0 {
+		t.Fatal("index.html should not expose a standalone open-download-directory toolbar entry")
 	}
-	if strings.Count(string(modalsContent), `onclick="openDownloadDirectory()"`) != 2 {
-		t.Fatal("settings and download history should each expose an open-download-directory entry")
+	if strings.Count(string(modalsContent), `onclick="openDownloadDirectory()"`) != 1 {
+		t.Fatal("settings should retain exactly one open-download-directory entry")
 	}
 	appJS := string(appContent)
 	for _, want := range []string{

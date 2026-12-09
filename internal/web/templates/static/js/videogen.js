@@ -355,6 +355,12 @@
 
                 const karaokeTextColor = "#ffffff";
                 const karaokeAccentColor = "#12bd85";
+                const resolvedKaraokeAccentColor = () => {
+                    const cssColor = getComputedStyle(document.documentElement)
+                        .getPropertyValue("--lyric-highlight-color")
+                        .trim();
+                    return /^#[0-9a-f]{6}$/i.test(cssColor) ? cssColor : karaokeAccentColor;
+                };
                 const karaokeStrokeText = (text, x, y, lineHeight, fillColor, strokeColor, alpha) => {
                     ctx.save();
                     ctx.globalAlpha = alpha;
@@ -376,7 +382,7 @@
                     let cursorX = x;
                     
                     // 第1层：先画一整句的【底层绿边】
-                    ctx.strokeStyle = karaokeAccentColor;
+                    ctx.strokeStyle = resolvedKaraokeAccentColor();
                     words.forEach((word) => {
                         const text = String(word?.text || '');
                         if (text) { ctx.strokeText(text, cursorX, y); cursorX += ctx.measureText(text).width; }
@@ -497,7 +503,7 @@
                 };
 
                 const drawKaraokeLyrics = (timeMs, lx, baseLy, maxWidth) => {
-                    const karaokeFillColor = karaokeAccentColor;
+                    const karaokeFillColor = resolvedKaraokeAccentColor();
                     const createLineLayout = (line, font, lineHeight, useWordProgress) => {
                         if (!line?.text) {
                             return { useWordProgress: false, wordLines: [], textLines: [], lineHeight, height: 0 };
@@ -534,7 +540,7 @@
                         } else {
                             layout.textLines.forEach((lineText, lineIndex) => {
                                 const y = startY + (lineIndex * layout.lineHeight) + layout.lineHeight / 2;
-                                karaokeStrokeText(lineText, x, y, layout.lineHeight, baseColor, karaokeAccentColor, alpha);
+                                karaokeStrokeText(lineText, x, y, layout.lineHeight, baseColor, resolvedKaraokeAccentColor(), alpha);
                             });
                         }
                         return startY + layout.height;
@@ -1033,13 +1039,16 @@
 
       // === 新增：音量控制相关方法 ===
       setVolume: function(vol) {
+          const normalized = Math.min(1, Math.max(0, Number(vol) || 0));
           if (this.isLocalAudio && this.localAudio) {
-              this.localAudio.volume = vol;
+              this.localAudio.volume = normalized;
           } else if (window.ap) {
-              window.ap.volume && window.ap.volume(vol, true);
+              window.ap.volume && window.ap.volume(normalized, true);
           }
-          const vt = document.getElementById('vg-vol-text'); if (vt) vt.textContent = Math.round(vol * 100) + '%';
-          this.updateVolIcon(vol);
+          const bar = document.getElementById('vg-volume-bar');
+          if (bar) bar.style.setProperty('--vg-volume-progress', `${normalized * 100}%`);
+          const vt = document.getElementById('vg-vol-text'); if (vt) vt.textContent = Math.round(normalized * 100) + '%';
+          this.updateVolIcon(normalized);
       },
 
       updateVolIcon: function(vol) {
@@ -1065,6 +1074,88 @@
           }
       },
 
+      favoriteCurrent: function() {
+          const song = this.data;
+          if (!song?.id || !song?.source) {
+              if (typeof window.showToast === 'function') {
+                  window.showToast('无法收藏', '当前没有可收藏的歌曲。', 'error', 4000);
+              }
+              return;
+          }
+          if (typeof window.openAddToCollectionForSong !== 'function') {
+              if (typeof window.showToast === 'function') {
+                  window.showToast('无法收藏', '收藏功能尚未加载，请刷新页面后重试。', 'error', 4000);
+              }
+              return;
+          }
+          window.openAddToCollectionForSong(song);
+      },
+
+      downloadCurrent: async function(event) {
+          if (event) {
+              event.preventDefault();
+              event.stopPropagation();
+          }
+          const download = document.getElementById('vg-download-button');
+          if (!download || download.getAttribute('aria-disabled') === 'true') {
+              if (typeof window.showToast === 'function') {
+                  window.showToast('无法下载', '当前没有可下载的歌曲。', 'error', 4000);
+              }
+              return false;
+          }
+          if (typeof window.handleDownloadClick === 'function') {
+              await window.handleDownloadClick(download);
+          } else if (download.href) {
+              window.open(download.href, '_blank', 'noopener');
+          }
+          return false;
+      },
+
+      syncTrackActions: function(songData) {
+          const song = songData || this.data;
+          const favorite = document.getElementById('vg-favorite-button');
+          const download = document.getElementById('vg-download-button');
+          const canFavorite = Boolean(song?.id && song?.source);
+          if (favorite) {
+              favorite.disabled = !canFavorite;
+              favorite.setAttribute('aria-disabled', String(!canFavorite));
+              favorite.title = song ? '收藏当前歌曲' : '当前没有可收藏的歌曲';
+              favorite.setAttribute('aria-label', favorite.title);
+          }
+          if (!download) return;
+          download.onclick = (event) => this.downloadCurrent(event);
+          const canDownload = Boolean(
+              song?.id &&
+              song?.source &&
+              typeof window.buildDownloadURL === 'function' &&
+              typeof window.isLocalMusicSourceValue === 'function' &&
+              !window.isLocalMusicSourceValue(song.source)
+          );
+          if (canDownload) {
+              download.href = window.buildDownloadURL(
+                  song.id,
+                  song.source,
+                  song.name,
+                  song.artist,
+                  song.album,
+                  song.cover,
+                  typeof window.serializeSongExtra === 'function'
+                      ? window.serializeSongExtra(song.extra)
+                      : ''
+              );
+              download.title = '下载当前歌曲';
+              download.setAttribute('aria-label', download.title);
+              download.setAttribute('aria-disabled', 'false');
+              download.removeAttribute('tabindex');
+          } else {
+              download.removeAttribute('href');
+              download.title = song ? '本地歌曲无需下载' : '当前没有可下载的歌曲';
+              download.setAttribute('aria-label', download.title);
+              download.setAttribute('aria-disabled', 'true');
+              download.setAttribute('tabindex', '-1');
+          }
+      },
+
       playbackRate: 1,
       getCurrentPlaybackRate: function() {
           if (typeof window.getPlayerPlaybackRate === 'function') {
@@ -1079,7 +1170,7 @@
           if (!menu) return;
           menu.hidden = !menu.hidden;
       },
-      setPlaybackRate: function(rate) {
+      setPlaybackRate: function(rate, options = {}) {
           const allowed = Array.isArray(window.PLAYER_SPEEDS) && window.PLAYER_SPEEDS.length
               ? window.PLAYER_SPEEDS
               : [0.5, 0.75, 1, 1.25, 1.5, 1.75, 2, 2.25, 2.5, 2.75, 3];
@@ -1096,11 +1187,23 @@
           if (audio) audio.playbackRate = normalized;
           const button = document.getElementById('vg-speed-button');
           if (button) button.textContent = `${this.playbackRate}x`;
+          const slider = document.getElementById('vg-speed-slider');
+          if (slider) {
+              const speedIndex = Math.max(0, allowed.indexOf(this.playbackRate));
+              const speedProgress = allowed.length > 1
+                  ? (speedIndex / (allowed.length - 1)) * 100
+                  : 0;
+              slider.value = String(speedIndex);
+              slider.style.setProperty('--speed-progress', `${speedProgress}%`);
+              slider.setAttribute('aria-valuetext', `${this.playbackRate}x`);
+          }
+          const output = document.getElementById('vg-speed-value');
+          if (output) output.textContent = `${this.playbackRate}x`;
           document.querySelectorAll('#vg-speed-menu .vg-speed-option').forEach((option) => {
               option.classList.toggle('active', Number(option.dataset.rate) === this.playbackRate);
           });
           const menu = document.getElementById('vg-speed-menu');
-          if (menu) menu.hidden = true;
+          if (menu && options.keepOpen !== true) menu.hidden = true;
       },
       initSpeedControl: function() {
           const menu = document.getElementById('vg-speed-menu');
@@ -1110,16 +1213,39 @@
               : [0.5, 0.75, 1, 1.25, 1.5, 1.75, 2, 2.25, 2.5, 2.75, 3];
           const current = Number(this.getCurrentPlaybackRate());
           this.playbackRate = allowed.includes(current) ? current : 1;
-          menu.innerHTML = allowed.map((rate) =>
-              `<button type="button" class="vg-speed-option" data-rate="${rate}">${rate}x</button>`
-          ).join('');
+          const minSpeed = allowed[0];
+          const maxSpeed = allowed[allowed.length - 1];
+          const speedRange = maxSpeed - minSpeed;
+          const scaleMarkup = typeof window.playerSpeedScaleMarkup === 'function'
+              ? window.playerSpeedScaleMarkup('vg-speed-scale')
+              : '<div class="vg-speed-scale" aria-hidden="true">' +
+                [0.5, 1, 1.5, 2, 2.5, 3].map((rate) => {
+                    const position = speedRange > 0
+                        ? ((rate - minSpeed) / speedRange) * 100
+                        : 0;
+                    return `<span style="--speed-position:${position}%">${rate}x</span>`;
+                }).join('') +
+                '</div>';
+          menu.innerHTML =
+              '<div class="vg-speed-header"><span>播放速度</span><output id="vg-speed-value">' +
+              this.playbackRate +
+              'x</output></div>' +
+              '<input id="vg-speed-slider" class="vg-speed-slider" type="range" min="0" max="' +
+              (allowed.length - 1) +
+              '" step="1" value="' +
+              Math.max(0, allowed.indexOf(this.playbackRate)) +
+              '" aria-label="播放速度">' +
+              scaleMarkup;
           menu.addEventListener('click', (event) => {
-              const option = event.target.closest('.vg-speed-option');
-              if (option) this.setPlaybackRate(option.dataset.rate);
+              event.stopPropagation();
+          });
+          document.getElementById('vg-speed-slider')?.addEventListener('input', (event) => {
+              const rate = allowed[Number(event.target.value)];
+              if (rate) this.setPlaybackRate(rate, { keepOpen: true });
           });
           document.addEventListener('click', () => { menu.hidden = true; });
           menu.dataset.initialized = '1';
-          this.setPlaybackRate(this.playbackRate);
+          this.setPlaybackRate(this.playbackRate, { keepOpen: true });
       },
 
       handleFileSelect: function (input) {
@@ -1221,6 +1347,7 @@
       open: async function (songData) {
         this.data = songData; this.customVisual = null;
         this.initSpeedControl();
+        this.syncTrackActions(songData);
         this.isLocalAudio = false; this._currentLocalAudioFile = null;
         if(this.localAudio) { this.localAudio.pause(); this.localAudio.removeAttribute('src'); this.localAudio.load(); }
 
@@ -1286,6 +1413,7 @@
             vb.value = initialVol * 100;
             const vt = document.getElementById('vg-vol-text'); if (vt) vt.textContent = Math.round(initialVol * 100) + '%';
             this.updateVolIcon(initialVol);
+            vb.style.setProperty('--vg-volume-progress', `${initialVol * 100}%`);
             vb.oninput = (e) => { this.setVolume(e.target.value / 100); };
         }
 
@@ -1396,9 +1524,22 @@
               if (!this.sourceNode) {
                   this.sourceNode = this.audioCtx.createMediaElementSource(window.ap.audio);
               }
+              if (!this.normalizeGainNode) {
+                  this.normalizeGainNode = this.audioCtx.createGain();
+                  this.normalizeGainNode.gain.value = 1;
+              }
+              if (!this.normalizeLimiterNode && typeof this.audioCtx.createDynamicsCompressor === 'function') {
+                  this.normalizeLimiterNode = this.audioCtx.createDynamicsCompressor();
+                  this.normalizeLimiterNode.threshold.value = -2;
+                  this.normalizeLimiterNode.knee.value = 6;
+                  this.normalizeLimiterNode.ratio.value = 12;
+                  this.normalizeLimiterNode.attack.value = 0.003;
+                  this.normalizeLimiterNode.release.value = 0.15;
+              }
               if (!this._audioRoutingConnected) {
                   this.sourceNode.connect(this.analyser);
-                  this.analyser.connect(this.audioCtx.destination);
+                  this.analyser.connect(this.normalizeGainNode);
+                  this._connectNormalizerOutput(!!this._volumeNormalizationEnabled);
                   this._audioRoutingConnected = true;
               }
               if (
@@ -1418,6 +1559,55 @@
       },
       resumeAudioRouting: function() {
           return this.prepareAudioRouting({ resume: true });
+      },
+      _connectNormalizerOutput: function(useLimiter) {
+          if (!this.audioCtx || !this.normalizeGainNode) return;
+          try {
+              this.normalizeGainNode.disconnect();
+          } catch (_) {}
+          if (this.normalizeLimiterNode) {
+              try {
+                  this.normalizeLimiterNode.disconnect();
+              } catch (_) {}
+          }
+          if (useLimiter && this.normalizeLimiterNode) {
+              this.normalizeGainNode.connect(this.normalizeLimiterNode);
+              this.normalizeLimiterNode.connect(this.audioCtx.destination);
+          } else {
+              this.normalizeGainNode.connect(this.audioCtx.destination);
+          }
+          this._volumeNormalizationLimiterConnected = !!(useLimiter && this.normalizeLimiterNode);
+      },
+      setVolumeNormalizationEnabled: function(enabled) {
+          const next = !!enabled;
+          this._volumeNormalizationEnabled = next;
+          if (!this._audioRoutingConnected) {
+              if (next) {
+                  this.prepareAudioRouting();
+              }
+              return;
+          }
+          if (this._volumeNormalizationLimiterConnected !== next) {
+              this._connectNormalizerOutput(next);
+          }
+          if (!next) {
+              this.setNormalizationGain(1, 0.18);
+          }
+      },
+      setNormalizationGain: function(gain, rampSeconds = 0.25) {
+          if (!this.audioCtx || !this.normalizeGainNode) return;
+          const clamped = Math.min(3.0, Math.max(0.35, Number(gain) || 1));
+          const now = this.audioCtx.currentTime;
+          const param = this.normalizeGainNode.gain;
+          try {
+              if (typeof param.setTargetAtTime === 'function' && rampSeconds > 0) {
+                  param.setTargetAtTime(clamped, now, Math.max(0.02, rampSeconds / 3));
+              } else {
+                  param.value = clamped;
+              }
+          } catch (_) {
+              param.value = clamped;
+          }
       },
       initAudioContext: function() {
           return this.prepareAudioRouting({ resume: true });

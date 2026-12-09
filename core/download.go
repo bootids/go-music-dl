@@ -8,6 +8,7 @@ import (
 	"path/filepath"
 	"strings"
 
+	"github.com/guohuiyuan/go-music-dl/internal/safefetch"
 	"github.com/guohuiyuan/music-lib/migu"
 	"github.com/guohuiyuan/music-lib/model"
 	"github.com/guohuiyuan/music-lib/soda"
@@ -87,7 +88,12 @@ func downloadSongDataWithTemplate(ctx context.Context, song *model.Song, withCov
 	var coverData []byte
 	var coverMime string
 	if withCover && strings.TrimSpace(normalized.Cover) != "" {
-		coverData, coverMime, _ = FetchBytesWithMime(normalized.Cover, normalized.Source)
+		coverData, coverMime, _ = safefetch.FetchImage(
+			normalized.Cover,
+			playbackUserAgent(normalized.Source),
+			playbackReferer(normalized.Source),
+			safefetch.DefaultMaxImageBytes,
+		)
 	}
 
 	// 音频、歌词、封面都按来源原本的歌手名取完后再换成标准名，标签、文件名和目录都用标准名。
@@ -229,6 +235,7 @@ func BuildDownloadFilenameWithOptions(song *model.Song, ext string, opts Downloa
 
 	name := "Unknown"
 	artist := "Unknown"
+	albumArtist := "Unknown"
 	album := ""
 	source := ""
 	id := ""
@@ -242,6 +249,7 @@ func BuildDownloadFilenameWithOptions(song *model.Song, ext string, opts Downloa
 		if strings.TrimSpace(song.Artist) != "" {
 			artist = strings.TrimSpace(song.Artist)
 		}
+		albumArtist = downloadAlbumArtist(song)
 		album = strings.TrimSpace(song.Album)
 		if opts.CleanAlbumEpisode {
 			album = CleanAlbumEpisode(album)
@@ -251,29 +259,50 @@ func BuildDownloadFilenameWithOptions(song *model.Song, ext string, opts Downloa
 	}
 	name = sanitizeDownloadTemplateValue(name, "Unknown")
 	artist = sanitizeDownloadTemplateValue(artist, "Unknown")
+	albumArtist = sanitizeDownloadTemplateValue(albumArtist, "Unknown")
 	album = sanitizeDownloadTemplateValue(album, "")
 	source = sanitizeDownloadTemplateValue(source, "")
 	id = sanitizeDownloadTemplateValue(id, "")
 
 	hasExtToken := strings.Contains(template, "{ext}")
-	rendered := strings.NewReplacer(
+	replacer := strings.NewReplacer(
 		"{name}", name,
 		"{artist}", artist,
+		"{album_artist}", albumArtist,
 		"{album}", album,
 		"{source}", source,
 		"{id}", id,
 		"{ext}", ext,
-	).Replace(template)
+	)
+	rendered := replacer.Replace(template)
 	rendered = strings.TrimSpace(rendered)
 	if rendered == "" {
 		rendered = strings.TrimSpace(DefaultDownloadFilenameTemplate)
-		rendered = strings.NewReplacer("{name}", name, "{artist}", artist, "{album}", album, "{source}", source, "{id}", id, "{ext}", ext).Replace(rendered)
+		rendered = replacer.Replace(rendered)
 	}
 	if !hasExtToken && ext != "" {
 		rendered += "." + ext
 	}
 
 	return sanitizeDownloadRelativePath(rendered)
+}
+
+func downloadAlbumArtist(song *model.Song) string {
+	if song == nil {
+		return ""
+	}
+	for _, key := range []string{
+		"album_artist",
+		"albumArtist",
+		"albumartist",
+		"album-artist",
+		"album artist",
+	} {
+		if value := strings.TrimSpace(song.Extra[key]); value != "" {
+			return value
+		}
+	}
+	return strings.TrimSpace(song.Artist)
 }
 
 func sanitizeDownloadRelativePath(name string) string {
@@ -313,11 +342,26 @@ func sanitizeDownloadPathSegment(value string) string {
 	return strings.Trim(utils.SanitizeFilename(value), " .")
 }
 
-// FetchDecryptedSodaAudio 下载并解密 soda（汽水）加密音频流，返回明文音频字节。
-func FetchDecryptedSodaAudio(song *model.Song) ([]byte, error) {
+// ResolveSodaDownloadInfo applies the configured or requested quality and
+// falls back through lower Soda tiers when the requested stream is missing.
+func ResolveSodaDownloadInfo(song *model.Song, requestedQuality string) (*soda.DownloadInfo, error) {
 	cookie := CM.Get("soda")
 	sodaInst := NewSodaClient(cookie)
-	info, err := sodaInst.GetDownloadInfo(song)
+	return resolveWithAudioQualityFallback(
+		song,
+		requestedQuality,
+		func(quality string) (*soda.DownloadInfo, error) {
+			return sodaInst.GetDownloadInfoWithQuality(song, quality)
+		},
+		func(info *soda.DownloadInfo) bool {
+			return info != nil && strings.TrimSpace(info.URL) != ""
+		},
+	)
+}
+
+// FetchDecryptedSodaAudio 下载并解密 soda（汽水）加密音频流，返回明文音频字节。
+func FetchDecryptedSodaAudio(song *model.Song) ([]byte, error) {
+	info, err := ResolveSodaDownloadInfo(song, "")
 	if err != nil {
 		return nil, err
 	}
@@ -334,10 +378,25 @@ func FetchDecryptedSodaAudio(song *model.Song) ([]byte, error) {
 	return soda.DecryptAudio(encryptedData, info.PlayAuth)
 }
 
+// ResolveMiguDownloadInfo applies the configured or requested quality and
+// falls back through lower Migu tiers when the requested stream is missing.
+func ResolveMiguDownloadInfo(song *model.Song, requestedQuality string) (*migu.DownloadInfo, error) {
+	miguInst := migu.New(CM.Get("migu"))
+	return resolveWithAudioQualityFallback(
+		song,
+		requestedQuality,
+		func(quality string) (*migu.DownloadInfo, error) {
+			return miguInst.GetDownloadInfoWithQuality(song, quality)
+		},
+		func(info *migu.DownloadInfo) bool {
+			return info != nil && strings.TrimSpace(info.URL) != ""
+		},
+	)
+}
+
 // FetchDecryptedMiguAudio downloads a Migu stream and decrypts Z3D output.
 func FetchDecryptedMiguAudio(song *model.Song) ([]byte, error) {
-	miguInst := migu.New(CM.Get("migu"))
-	info, err := miguInst.GetDownloadInfo(song)
+	info, err := ResolveMiguDownloadInfo(song, "")
 	if err != nil {
 		return nil, err
 	}

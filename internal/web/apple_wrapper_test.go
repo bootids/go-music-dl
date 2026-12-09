@@ -52,13 +52,13 @@ func getAppleWrapperStatusQuery(t *testing.T, query string) map[string]any {
 
 func TestAppleInspectPreviewOnlyFollowsWrapperConfig(t *testing.T) {
 	useTempAppleConfig(t, "")
-	if got := inspectSuccessPayload("apple", "u", "1", "256")["preview_only"]; got != true {
+	if got := inspectSuccessPayload("apple", "u", "1", "256", false)["preview_only"]; got != true {
 		t.Fatalf("unconfigured preview_only = %v, want true", got)
 	}
 
 	fake := applemusictest.New(t)
 	t.Setenv(core.AppleWrapperEnvURL, fake.URL)
-	full := inspectSuccessPayload("apple", "u", "1.0 MB", "33 kbps")
+	full := inspectSuccessPayload("apple", "u", "1.0 MB", "33 kbps", false)
 	if full["preview_only"] != false {
 		t.Fatalf("configured preview_only = %v, want false", full["preview_only"])
 	}
@@ -66,7 +66,7 @@ func TestAppleInspectPreviewOnlyFollowsWrapperConfig(t *testing.T) {
 	if full["size"] != "-" || full["bitrate"] != "-" {
 		t.Fatalf("configured size/bitrate = %v/%v, want -/-", full["size"], full["bitrate"])
 	}
-	if got := inspectSuccessPayload("spotify", "u", "1", "256")["preview_only"]; got != true {
+	if got := inspectSuccessPayload("spotify", "u", "1", "256", false)["preview_only"]; got != true {
 		t.Fatalf("spotify preview_only = %v, want true", got)
 	}
 }
