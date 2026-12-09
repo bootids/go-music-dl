@@ -177,59 +177,102 @@ var qqVerbatimPost = func(body []byte, cookie string) ([]byte, error) {
 // qqLyricSearchGet 便于测试替换 QQ 搜索接口。
 var qqLyricSearchGet = func(apiURL, cookie string) ([]byte, error) {
 	return utils.Get(apiURL,
-		utils.WithHeader("User-Agent", qq.UserAgent),
-		utils.WithHeader("Referer", qq.SearchReferer),
+		utils.WithHeader("User-Agent", "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36"),
+		utils.WithHeader("Referer", "https://y.qq.com/"),
+		utils.WithHeader("Accept", "application/json, text/plain, */*"),
 		utils.WithHeader("Cookie", cookie),
-		utils.WithRandomIPHeader(),
 	)
 }
 
 // SearchQQForLyrics 为找歌词搜索 QQ 音乐。与 music-lib qq.Search 用同一接口，但不过滤
-// 需要会员才能播放的歌（原唱录音室版大多是会员歌，取歌词不需要播放权限），并多取一些结果。
+// 需要会员才能播放的歌（取歌词不需要播放权限）。
 func SearchQQForLyrics(keyword string) ([]model.Song, error) {
-	params := url.Values{}
-	params.Set("w", keyword)
-	params.Set("format", "json")
-	params.Set("p", "1")
-	params.Set("n", "20")
-	body, err := qqLyricSearchGet("http://c.y.qq.com/soso/fcgi-bin/search_for_qq_cp?"+params.Encode(), CM.Get("qq"))
+	query, err := json.Marshal(map[string]any{
+		"comm": map[string]string{"ct": "19", "cv": "1859", "uin": "0"},
+		"req_1": map[string]any{
+			"module": "music.search.SearchCgiService",
+			"method": "DoSearchForQQMusicDesktop",
+			"param": map[string]any{
+				"grp": 1, "num_per_page": 20, "page_num": 1, "query": keyword, "search_type": 0,
+			},
+		},
+	})
+	if err != nil {
+		return nil, err
+	}
+	params := url.Values{"data": {string(query)}}
+	body, err := qqLyricSearchGet("https://u.y.qq.com/cgi-bin/musicu.fcg?"+params.Encode(), CM.Get("qq"))
 	if err != nil {
 		return nil, err
 	}
 	var resp struct {
-		Data struct {
-			Song struct {
-				List []struct {
-					SongID    int64  `json:"songid"`
-					SongName  string `json:"songname"`
-					SongMID   string `json:"songmid"`
-					AlbumName string `json:"albumname"`
-					AlbumMID  string `json:"albummid"`
-					Interval  int    `json:"interval"`
-					Singer    []struct {
-						Name string `json:"name"`
-					} `json:"singer"`
-				} `json:"list"`
-			} `json:"song"`
-		} `json:"data"`
+		Code int `json:"code"`
+		Req  *struct {
+			Code int `json:"code"`
+			Data struct {
+				Body struct {
+					Song struct {
+						List json.RawMessage `json:"list"`
+					} `json:"song"`
+				} `json:"body"`
+			} `json:"data"`
+		} `json:"req_1"`
 	}
 	if err := json.Unmarshal(body, &resp); err != nil {
 		return nil, fmt.Errorf("qq search json parse error: %w", err)
 	}
-	songs := make([]model.Song, 0, len(resp.Data.Song.List))
-	for _, item := range resp.Data.Song.List {
+	if resp.Code != 0 {
+		return nil, fmt.Errorf("qq search error code: %d", resp.Code)
+	}
+	if resp.Req == nil {
+		return nil, errors.New("qq search response missing request data")
+	}
+	if resp.Req.Code != 0 {
+		return nil, fmt.Errorf("qq search API error code: %d", resp.Req.Code)
+	}
+	list := resp.Req.Data.Body.Song.List
+	// QQ may represent an empty list as an empty string.
+	if len(list) == 0 || string(list) == `""` {
+		return nil, nil
+	}
+	var items []struct {
+		ID       int64  `json:"id"`
+		MID      string `json:"mid"`
+		Name     string `json:"name"`
+		Title    string `json:"title"`
+		Interval int    `json:"interval"`
+		Album    struct {
+			Name string `json:"name"`
+			MID  string `json:"mid"`
+		} `json:"album"`
+		Singer []struct {
+			Name string `json:"name"`
+		} `json:"singer"`
+	}
+	if err := json.Unmarshal(list, &items); err != nil {
+		return nil, fmt.Errorf("qq song list parse error: %w", err)
+	}
+	songs := make([]model.Song, 0, len(items))
+	for _, item := range items {
+		if item.ID <= 0 || item.MID == "" {
+			continue
+		}
+		name := item.Name
+		if name == "" {
+			name = item.Title
+		}
 		artists := make([]string, 0, len(item.Singer))
 		for _, singer := range item.Singer {
 			artists = append(artists, singer.Name)
 		}
 		cover := ""
-		if item.AlbumMID != "" {
-			cover = "https://y.gtimg.cn/music/photo_new/T002R300x300M000" + item.AlbumMID + ".jpg"
+		if item.Album.MID != "" {
+			cover = "https://y.gtimg.cn/music/photo_new/T002R300x300M000" + item.Album.MID + ".jpg"
 		}
 		songs = append(songs, model.Song{
-			Source: "qq", ID: item.SongMID, Name: item.SongName, Artist: strings.Join(artists, "、"),
-			Album: item.AlbumName, Duration: item.Interval, Cover: cover,
-			Extra: map[string]string{"songmid": item.SongMID, "song_id": strconv.FormatInt(item.SongID, 10)},
+			Source: "qq", ID: item.MID, Name: name, Artist: strings.Join(artists, "、"),
+			Album: item.Album.Name, Duration: item.Interval, Cover: cover,
+			Extra: map[string]string{"songmid": item.MID, "song_id": strconv.FormatInt(item.ID, 10)},
 		})
 	}
 	return songs, nil

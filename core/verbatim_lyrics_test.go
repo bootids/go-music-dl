@@ -2,6 +2,8 @@ package core
 
 import (
 	"bytes"
+	"encoding/json"
+	"net/url"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -202,19 +204,58 @@ func TestSearchQQForLyricsKeepsVIPSongs(t *testing.T) {
 	var gotURL string
 	qqLyricSearchGet = func(apiURL, cookie string) ([]byte, error) {
 		gotURL = apiURL
-		return []byte(`{"data":{"song":{"list":[
-			{"songid":1,"songname":"闹哄哄","songmid":"m1","albumname":"Dear Life","albummid":"a1","interval":244,"singer":[{"name":"郁可唯"}],"pay":{"payplay":1}},
-			{"songid":2,"songname":"闹哄哄 (Live)","songmid":"m2","interval":222,"singer":[{"name":"郁可唯"},{"name":"许魏洲"}],"pay":{"payplay":0}}
-		]}}}`), nil
+		return []byte(`{"code":0,"req_1":{"code":0,"data":{"body":{"song":{"list":[
+			{"id":1,"name":"闹哄哄","mid":"m1","album":{"name":"Dear Life","mid":"a1"},"interval":244,"singer":[{"name":"郁可唯"}],"pay":{"pay_play":1}},
+			{"id":2,"title":"闹哄哄 (Live)","mid":"m2","interval":222,"singer":[{"name":"郁可唯"},{"name":"许魏洲"}],"pay":{"pay_play":0}}
+		]}}}}}`), nil
 	}
 	songs, err := SearchQQForLyrics("闹哄哄 郁可唯")
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !strings.Contains(gotURL, "n=20") {
+	u, err := url.Parse(gotURL)
+	if err != nil || u.Scheme != "https" || u.Host != "u.y.qq.com" || u.Path != "/cgi-bin/musicu.fcg" {
 		t.Fatalf("url = %s", gotURL)
 	}
-	if len(songs) != 2 || songs[0].Album != "Dear Life" || songs[0].Duration != 244 || songs[0].Extra["song_id"] != "1" || songs[1].Artist != "郁可唯、许魏洲" {
+	var payload struct {
+		Req struct {
+			Module string `json:"module"`
+			Method string `json:"method"`
+			Param  struct {
+				Query      string `json:"query"`
+				NumPerPage int    `json:"num_per_page"`
+				SearchType *int   `json:"search_type"`
+			} `json:"param"`
+		} `json:"req_1"`
+	}
+	if err := json.Unmarshal([]byte(u.Query().Get("data")), &payload); err != nil {
+		t.Fatal(err)
+	}
+	req := payload.Req
+	if req.Module != "music.search.SearchCgiService" || req.Method != "DoSearchForQQMusicDesktop" ||
+		req.Param.Query != "闹哄哄 郁可唯" || req.Param.NumPerPage != 20 || req.Param.SearchType == nil || *req.Param.SearchType != 0 {
+		t.Fatalf("request = %+v", req)
+	}
+	if len(songs) != 2 || songs[0].ID != "m1" || songs[0].Album != "Dear Life" || songs[0].Duration != 244 ||
+		songs[0].Extra["song_id"] != "1" || songs[1].Name != "闹哄哄 (Live)" || songs[1].Artist != "郁可唯、许魏洲" {
 		t.Fatalf("songs = %+v", songs)
+	}
+}
+
+func TestSearchQQForLyricsEmptyAndErrorResponses(t *testing.T) {
+	orig := qqLyricSearchGet
+	t.Cleanup(func() { qqLyricSearchGet = orig })
+	for _, tc := range []struct{ name, response, wantErr string }{
+		{"empty list", `{"code":0,"req_1":{"code":0,"data":{"body":{"song":{"list":""}}}}}`, ""},
+		{"request error", `{"code":0,"req_1":{"code":100}}`, "qq search API error code: 100"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			qqLyricSearchGet = func(_, _ string) ([]byte, error) { return []byte(tc.response), nil }
+			songs, err := SearchQQForLyrics("test")
+			if len(songs) != 0 || (tc.wantErr == "" && err != nil) ||
+				(tc.wantErr != "" && (err == nil || err.Error() != tc.wantErr)) {
+				t.Fatalf("songs = %+v, err = %v", songs, err)
+			}
+		})
 	}
 }
