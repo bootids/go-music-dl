@@ -8,11 +8,26 @@
 
 Go Music DL 是一个多平台音乐搜索与下载工具，支持 **Web**、**TUI** 和**桌面端**，覆盖单曲、歌单、专辑、排行榜与本地音乐。它同时暴露了一套 AI 可调用的接口——**AI 可以直接操控你正开着的网页播放器**，点歌、切歌、暂停、调音量都不用你动手，详见 [AI / Agent 调用](#ai--agent-调用)。
 
+## 下载安装
+
+推荐优先下载与操作系统和 CPU 架构匹配的桌面版。Rust 桌面版与 Go 桌面版均可使用，不确定时优先选择 Rust 桌面版。所有下载项也可在
+[GitHub Releases](https://github.com/guohuiyuan/go-music-dl/releases/latest) 查看和选择。
+
+| 平台 | 推荐下载 | 其它版本 |
+| --- | --- | --- |
+| Windows x64 | [Rust 桌面版](https://github.com/guohuiyuan/go-music-dl/releases/latest/download/music-dl-desktop-rust-windows-amd64.zip) | [Go 桌面版](https://github.com/guohuiyuan/go-music-dl/releases/latest/download/music-dl-desktop-go_windows_amd64.zip) · [Rust ARM64](https://github.com/guohuiyuan/go-music-dl/releases/latest/download/music-dl-desktop-rust-windows-arm64.zip) · [Rust 32 位](https://github.com/guohuiyuan/go-music-dl/releases/latest/download/music-dl-desktop-rust-windows-386.zip) · [CLI x64](https://github.com/guohuiyuan/go-music-dl/releases/latest/download/go-music-dl_windows_amd64.zip) |
+| macOS Apple Silicon | [DMG 安装包](https://github.com/guohuiyuan/go-music-dl/releases/latest/download/music-dl-desktop-rust-macos-arm64.dmg) | [PKG 安装包](https://github.com/guohuiyuan/go-music-dl/releases/latest/download/music-dl-desktop-rust-macos-arm64.pkg) · [Go 桌面版](https://github.com/guohuiyuan/go-music-dl/releases/latest/download/music-dl-desktop-go_darwin_arm64.tar.gz) · [CLI](https://github.com/guohuiyuan/go-music-dl/releases/latest/download/go-music-dl_darwin_arm64.tar.gz) |
+| macOS Intel | [DMG 安装包](https://github.com/guohuiyuan/go-music-dl/releases/latest/download/music-dl-desktop-rust-macos-amd64.dmg) | [PKG 安装包](https://github.com/guohuiyuan/go-music-dl/releases/latest/download/music-dl-desktop-rust-macos-amd64.pkg) · [Go 桌面版](https://github.com/guohuiyuan/go-music-dl/releases/latest/download/music-dl-desktop-go_darwin_amd64.tar.gz) · [CLI](https://github.com/guohuiyuan/go-music-dl/releases/latest/download/go-music-dl_darwin_amd64.tar.gz) |
+| Linux x64 | [AppImage](https://github.com/guohuiyuan/go-music-dl/releases/latest/download/music-dl-desktop-rust-linux-amd64.AppImage) | [DEB](https://github.com/guohuiyuan/go-music-dl/releases/latest/download/music-dl-desktop-rust-linux-amd64.deb) · [RPM](https://github.com/guohuiyuan/go-music-dl/releases/latest/download/music-dl-desktop-rust-linux-amd64.rpm) · [Go 桌面版](https://github.com/guohuiyuan/go-music-dl/releases/latest/download/music-dl-desktop-go_linux_amd64.tar.gz) · [CLI](https://github.com/guohuiyuan/go-music-dl/releases/latest/download/go-music-dl_linux_amd64.tar.gz) |
+| Android ARM64 | [推荐 APK](https://github.com/guohuiyuan/go-music-dl/releases/latest/download/music-dl_arm64-v8a.apk) | [全 ABI 兼容 APK](https://github.com/guohuiyuan/go-music-dl/releases/latest/download/music-dl.apk) · [x86_64 模拟器 APK](https://github.com/guohuiyuan/go-music-dl/releases/latest/download/music-dl_x86_64.apk) |
+| iOS | [未签名 IPA](https://github.com/guohuiyuan/go-music-dl/releases/latest/download/music-dl-ios-unsigned.ipa) | [SHA-256 校验文件](https://github.com/guohuiyuan/go-music-dl/releases/latest/download/music-dl-ios-unsigned.ipa.sha256) |
+
+Android 用户优先选择 `arm64-v8a` APK，只有分片 APK 无法安装时再使用全 ABI 兼容包。
+iOS 的 `unsigned IPA` 不能直接安装，需要使用 SideStore、AltStore 或自己的开发者证书重签。
+
 ## 🚀 快速开始
 
 ### 桌面端 / 移动端
-
-从 [Releases](https://github.com/guohuiyuan/go-music-dl/releases) 下载对应安装包：
 
 - Windows / Linux / macOS：从 Releases 下载 `music-dl-desktop-rust` 或 `music-dl-desktop-go` 对应平台包，解压后直接运行。
 - Android：优先下载 `music-dl_arm64-v8a.apk`，已内置 FFmpeg，无需额外安装。
@@ -144,7 +159,7 @@ QQ 下载需要有效 Cookie；汽水支持 Cookie + 签名获取会员整曲，
 * **导入与识别**：支持上传；优先读取内嵌元数据、封面和歌词，缺失时查找同名资源并用 `ffprobe` 补全。
 * **搜索与整理**：本地音乐可作为 `local` 搜索源，支持分页、扫描快照、元数据缓存、后台刷新和 SQLite 索引。
 * **歌单操作**：支持批量收藏到自制歌单；删除本地文件需要二次确认，已收藏条目可保留并换源恢复。
-* **文件整理**：设置页「下载 → 文件整理」支持 `{name}`、`{artist}`、`{album}`、`{source}`、`{id}`、`{ext}` 等文件名模板；可按 `歌手/专辑/` 分目录保存，并可去掉综艺专辑名里的期数（如 `声生不息·家年华 (第九期 live)` → `声生不息·家年华`，同时改写文件内的专辑标签），保存前可实时预览路径。
+* **文件整理**：设置页「下载 → 文件整理」支持 `{name}`、`{artist}`、`{album_artist}`、`{album}`、`{track}`、`{source}`、`{id}`、`{ext}` 等文件名模板。专辑艺人不可用时回退到普通艺人；没有音轨号时省略 `{track}` 及其后分隔符。可按 `歌手/专辑/` 分目录保存，并可去掉综艺专辑名里的期数（如 `声生不息·家年华 (第九期 live)` → `声生不息·家年华`，同时改写文件内的专辑标签），保存前可实时预览路径。
 * **歌词检查**：本地音乐页「歌词检查」按逐字 / 逐行 / 无歌词归类下载目录里的歌曲；逐行歌词可从 QQ 音乐搜索候选（不过滤会员歌曲），时长相差不超过 2 秒时一键嵌入逐字歌词，不一致时先预览再确认。歌词以增强 LRC（`<mm:ss.xx>` 逐字时间，Navidrome 等播放器可识别）写入 mp3 / flac / m4a 的内嵌标签，带翻译、不带罗马音，不重编码音频；同名 `.lrc` 一并替换，旧文件备份为 `.lrc.bak`。写入需要 FFmpeg（mp3 除外）。
 
 ## 下载与同步
@@ -153,7 +168,7 @@ QQ 下载需要有效 Cookie；汽水支持 Cookie + 签名获取会员整曲，
 
 * 下载时内嵌封面和歌词，依赖 `ffmpeg`；缺失时自动跳过，不影响原始音频下载。
 * 可选择在音频文件同目录生成同名标准 LRC，不改动已有歌词文件；也可单独点击歌词按钮保存。
-* 下载时同步到 WebDAV，可填写地址、账号、密码和远端目录。
+* 下载时同步到 WebDAV，可填写地址、账号、密码和远端目录。若同步失败，下载管理中的任务会显示“下载完成，有警告”，并展示 WebDAV 错误原因；本地音频仍可通过“打开文件目录”访问。
 
 FFmpeg 与 `ffprobe` 用于本地音乐探测和元数据写入。Docker 镜像和 Android APK 已内置；CLI、桌面和 iOS 包如需这些能力，请自行安装。可用 `ffmpeg -version` 检查。
 
@@ -504,6 +519,9 @@ go build
 
 **Q: 如何设置 Cookie 获取更高音质？**
 Web 右上角“设置”里可添加平台 Cookie。网易云音乐、QQ 音乐、酷狗音乐、Bilibili 支持点击输入框右侧的“扫码”按钮登录，扫码成功后会自动保存 Cookie。汽水音乐新版扫码登录暂未调通，入口已临时隐藏，请先手动配置 Cookie；汽水音乐会员曲目想要下载整曲，默认用内置的“本机签名器”（装过汽水官方客户端即自动可用，无需额外服务）。客户端不在默认位置时，可在“汽水音乐安装目录”中填写包含 `SodaMusic.exe` 和 `bdms.node` 的版本目录；也可以设置 `QISHUI_CLIENT_DIR`，环境变量优先。“汽水音乐整曲取流”里的签名服务地址留空即可；如果要在别的机器上跑签名服务，再填上那边的地址与 Token。
+
+**Q: 下载的 M4A 播放时提示损坏或无法解码？**
+网易云的“臻音全景声 / 杜比全景声”可能返回 Audio Vivid（MP4/`av3a`）编码，部分播放器会因无法解码而提示文件损坏。“自动”和音质降级会优先尝试兼容档位，手动选中的全景声档位仍会优先尝试。如果没有找到兼容档位，部分曲目仍可能回退到全景声。已有这类文件时，可选择“自动 / 超清母带 / 无损”重新下载，有可用的兼容音质时会优先使用。
 
 **Q: 如何查看歌单分类和我的歌单？**
 Web 首页歌单入口旁提供“歌单分类”和“我的歌单”。歌单分类可直接浏览支持平台的官方分类，其中汽水音乐提供发现页的 13 个推荐分类（每个分类会聚合多轮随机推荐并去重）；我的歌单需要先配置对应平台 Cookie，Spotify 则配置 OAuth Token，目前支持网易云音乐、QQ 音乐、酷狗音乐、汽水音乐和 Spotify。

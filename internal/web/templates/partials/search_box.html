@@ -1,6 +1,6 @@
 {{define "search_box"}}
 <div class="search-box">
-    <h1>🎵 <a href="https://github.com/guohuiyuan/go-music-dl" target="_blank" style="color: inherit; text-decoration: none;">music-dl</a></h1>
+    <h1 class="brand-title"><a href="https://github.com/guohuiyuan/go-music-dl" target="_blank" rel="noopener" class="brand-title-link" title="访问 go-music-dl GitHub 仓库"><span class="brand-note" aria-hidden="true">🎵</span><span class="brand-text">music-dl</span></a></h1>
     <form action="{{.Root}}/search" method="get" id="search-form">
         <input type="hidden" name="page" value="1">
         <input type="hidden" name="page_size" id="page-size-hidden" value="{{.PageSize}}">
@@ -30,16 +30,9 @@
             <button type="submit" class="search-btn" title="搜索" aria-label="搜索"><i class="fa-solid fa-magnifying-glass" aria-hidden="true"></i></button>
         </div>
 
-        <div class="quick-actions" style="display: flex; gap: 15px; justify-content: center; margin-bottom: 20px; flex-wrap: wrap;">
-            <button type="button" class="btn-pill btn-pill-primary" onclick="goToRecommend()"
-                style="background: linear-gradient(135deg, #ff9a9e 0%, #fecfef 100%); border: none; box-shadow: 0 4px 15px rgba(255, 154, 158, 0.4); justify-content:center;">
+        <div class="quick-actions" aria-label="快捷入口">
+            <button type="button" class="btn-pill btn-pill-recommend" onclick="goToRecommend()">
                 <i class="fa-solid fa-fire"></i> 每日推荐歌单
-            </button>
-            <button type="button" class="btn-pill btn-pill-fav" onclick="openCollectionManager()">
-                <i class="fa-solid fa-folder-open"></i> 本地歌单
-            </button>
-            <button type="button" class="btn-pill btn-pill-fav" onclick="openLocalMusicPage()">
-                <i class="fa-solid fa-music"></i> 本地音乐
             </button>
             <button type="button" class="btn-pill btn-pill-category" onclick="goToPlaylistCategories()">
                 <i class="fa-solid fa-table-cells-large"></i> 歌单分类
@@ -50,6 +43,12 @@
             <button type="button" class="btn-pill btn-pill-mine" onclick="goToUserPlaylists()">
                 <i class="fa-solid fa-heart"></i> 我的歌单
             </button>
+            <button type="button" class="btn-pill btn-pill-fav" onclick="openCollectionManager()">
+                <i class="fa-solid fa-folder-open"></i> 本地歌单
+            </button>
+            <button type="button" class="btn-pill btn-pill-fav" onclick="openLocalMusicPage()">
+                <i class="fa-solid fa-music"></i> 本地音乐
+            </button>
         </div>
 
         {{ if .Error }}
@@ -58,7 +57,9 @@
         </div>
         {{ end }}
 
-        <div class="source-selector" id="source-selector">
+        {{ if and (ne .SearchType "local_music") (eq .ColID "") (not .IsLocalColPage) }}
+        <input type="hidden" name="sources_present" value="1">
+        <div class="source-selector" id="source-selector" data-selected-sources-explicit="{{ if .SelectedSourcesExplicit }}true{{ else }}false{{ end }}">
             <div class="source-header">
                 <button type="button" class="source-collapse-btn" onclick="toggleSourceSelector()" aria-expanded="true" aria-controls="source-grid">
                     <span class="source-title">搜索源设置</span>
@@ -76,10 +77,13 @@
                     <input type="checkbox" name="sources" value="{{ $source }}" class="source-checkbox"
                         data-playlist-supported="{{ index $.PlaylistSupported $source }}"
                         data-album-supported="{{ index $.AlbumSupported $source }}"
+                        data-default-song="{{ range $.SongDefaultSources }}{{ if eq . $source }}true{{ end }}{{ end }}"
+                        data-default-playlist="{{ range $.PlaylistDefaultSources }}{{ if eq . $source }}true{{ end }}{{ end }}"
+                        data-default-album="{{ range $.AlbumDefaultSources }}{{ if eq . $source }}true{{ end }}{{ end }}"
                         data-category-supported="{{ index $.CategorySupported $source }}"
                         data-toplist-supported="{{ index $.TopListSupported $source }}"
                         data-user-playlist-supported="{{ index $.UserPlaylistSupported $source }}"
-                        {{ if $.Selected }}
+                        {{ if $.UseSelectedSources }}
                             {{ range $.Selected }}{{ if eq . $source }}checked{{ end }}{{ end }}
                         {{ else }}
                             {{ range $.DefaultSources }}{{ if eq . $source }}checked{{ end }}{{ end }}
@@ -92,6 +96,7 @@
                 {{ end }}
             </div>
         </div>
+        {{ end }}
     </form>
 </div>
 {{end}}

@@ -3,6 +3,7 @@ package web
 import (
 	"regexp"
 	"sort"
+	"strconv"
 	"strings"
 )
 
@@ -16,8 +17,28 @@ var (
 	lrcTagLineRe   = regexp.MustCompile(`^\[[A-Za-z]+:[^\]]*\]$`)
 )
 
+func parseLrcTimestampMs(tag string) (int, bool) {
+	sub := lrcTimestampRe.FindStringSubmatch(tag)
+	if len(sub) != 4 {
+		return 0, false
+	}
+	mins, err1 := strconv.Atoi(sub[1])
+	secs, err2 := strconv.Atoi(sub[2])
+	frac, err3 := strconv.Atoi(sub[3])
+	if err1 != nil || err2 != nil || err3 != nil {
+		return 0, false
+	}
+	switch len(sub[3]) {
+	case 1:
+		frac *= 100
+	case 2:
+		frac *= 10
+	}
+	return mins*60_000 + secs*1000 + frac, true
+}
+
 func classifyLyricFormat(raw string) string {
-	startCounts := map[string]int{}
+	startCounts := map[int]int{}
 	for _, rawLine := range strings.Split(raw, "\n") {
 		line := strings.TrimSpace(rawLine)
 		if line == "" || lrcTagLineRe.MatchString(line) {
@@ -27,12 +48,21 @@ func classifyLyricFormat(raw string) string {
 		if len(matches) == 0 {
 			continue
 		}
+		// 空歌词行（常见于纯音乐段落）不参与重复时间戳判断，
+		// 否则它会和同一时间点的真实歌词一起被误判为 karaoke。
+		if strings.TrimSpace(lrcTimestampRe.ReplaceAllString(line, "")) == "" {
+			continue
+		}
 		if len(matches) > 1 {
 			return lyricFormatKaraoke
 		}
 		start := line[matches[0][0]:matches[0][1]]
-		startCounts[start]++
-		if startCounts[start] > 1 {
+		startMs, ok := parseLrcTimestampMs(start)
+		if !ok {
+			continue
+		}
+		startCounts[startMs]++
+		if startCounts[startMs] > 1 {
 			return lyricFormatKaraoke
 		}
 	}
@@ -47,8 +77,9 @@ func formatLyricForMode(raw string, mode string) string {
 }
 
 func lyricOriginalLineOnly(raw string) string {
-	seenStarts := map[string]struct{}{}
+	seenStarts := map[int]struct{}{}
 	type lyricLine struct {
+		ms    int
 		start string
 		text  string
 	}
@@ -68,21 +99,25 @@ func lyricOriginalLineOnly(raw string) string {
 		if len(matches) == 0 {
 			continue
 		}
-		start := line[matches[0][0]:matches[0][1]]
-		if _, ok := seenStarts[start]; ok {
-			continue
-		}
-		seenStarts[start] = struct{}{}
-
 		text := strings.TrimSpace(lrcTimestampRe.ReplaceAllString(line, ""))
 		if text == "" {
 			continue
 		}
-		lines = append(lines, lyricLine{start: start, text: text})
+		start := line[matches[0][0]:matches[0][1]]
+		startMs, ok := parseLrcTimestampMs(start)
+		if !ok {
+			continue
+		}
+		if _, ok := seenStarts[startMs]; ok {
+			continue
+		}
+		seenStarts[startMs] = struct{}{}
+
+		lines = append(lines, lyricLine{ms: startMs, start: start, text: text})
 	}
 
 	sort.SliceStable(lines, func(i, j int) bool {
-		return lines[i].start < lines[j].start
+		return lines[i].ms < lines[j].ms
 	})
 
 	var b strings.Builder

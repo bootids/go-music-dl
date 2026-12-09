@@ -17,6 +17,7 @@ type downloadContainerRequest struct {
 	ID        string `json:"id"`
 	Source    string `json:"source"`
 	Link      string `json:"link"`
+	Creator   string `json:"creator"`
 	Embed     bool   `json:"embed"`
 }
 
@@ -51,7 +52,14 @@ func loadDownloadContainerSongs(req downloadContainerRequest) ([]model.Song, err
 		if source == "" || isLocalMusicSource(source) || strings.TrimSpace(req.ID) == "" {
 			return nil, fmt.Errorf("缺少平台或歌单/专辑 ID")
 		}
-		collection := &Collection{Kind: collectionKindImported, ContentType: req.Kind, Source: source, ExternalID: req.ID, Link: req.Link}
+		collection := &Collection{
+			Kind:        collectionKindImported,
+			ContentType: req.Kind,
+			Source:      source,
+			ExternalID:  req.ID,
+			Link:        req.Link,
+			Creator:     strings.TrimSpace(req.Creator),
+		}
 		return loadImportedCollectionSongs(collection)
 	default:
 		return nil, fmt.Errorf("不支持的下载类型")
@@ -62,6 +70,9 @@ func registerDownloadContainerRoute(api *gin.RouterGroup, queue *core.DownloadQu
 	api.POST("/api/downloads/queue/container", func(c *gin.Context) {
 		if !allowSameOriginWrite(c) {
 			c.JSON(http.StatusForbidden, gin.H{"error": "forbidden"})
+			return
+		}
+		if !requireLocalDownloadAuth(c) {
 			return
 		}
 		c.Request.Body = http.MaxBytesReader(c.Writer, c.Request.Body, 64<<10)
@@ -84,6 +95,11 @@ func registerDownloadContainerRoute(api *gin.RouterGroup, queue *core.DownloadQu
 			c.JSON(400, gin.H{"error": "曲目超过 20000 首，请拆分歌单后下载；本次未加入队列"})
 			return
 		}
+		// input.Directory 始终保存真实本地目录：直传模式不把 "WebDAV:..." 伪路径
+		// 写进任务字段，避免失败/取消后关闭直传再重试时把伪路径当本地目录
+		//（Windows 含 ":" 直接 MkdirAll 失败，POSIX 会创建字面 "WebDAV:.../" 目录）。
+		// 等待/下载中的展示目录由前端按 webSettings.webdavDirectOnly 处理。
+		taskDirectory := core.DownloadDirOrDefault(settings.DownloadDir)
 		inputs := make([]core.DownloadTaskInput, 0, len(songs))
 		local := 0
 		skippedInvalid := 0
@@ -100,7 +116,7 @@ func registerDownloadContainerRoute(api *gin.RouterGroup, queue *core.DownloadQu
 				}
 				continue
 			}
-			inputs = append(inputs, core.DownloadTaskInput{Song: song, Directory: core.DownloadDirOrDefault(settings.DownloadDir), FilenameTemplate: settings.DownloadFilenameTemplate, Embed: req.Embed})
+			inputs = append(inputs, core.DownloadTaskInput{Song: song, Directory: taskDirectory, FilenameTemplate: settings.DownloadFilenameTemplate, Embed: req.Embed})
 		}
 		if len(inputs) == 0 {
 			if skippedInvalid > 0 {

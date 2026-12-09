@@ -559,8 +559,8 @@ func inspectFailurePayload(retryable bool, reason string, retryAfter time.Durati
 	return payload
 }
 
-func inspectSuccessPayload(source, urlStr, size, bitrate string) gin.H {
-	previewOnly := strings.EqualFold(strings.TrimSpace(source), "spotify")
+func inspectSuccessPayload(source, urlStr, size, bitrate string, previewOnly bool) gin.H {
+	previewOnly = previewOnly || strings.EqualFold(strings.TrimSpace(source), "spotify")
 	previewOnly, size, bitrate = adjustAppleInspectPayload(source, previewOnly, size, bitrate)
 	if previewOnly {
 		bitrate = "-"
@@ -799,9 +799,11 @@ func RegisterMusicRoutes(api, configAPI *gin.RouterGroup) {
 		searchType := c.DefaultQuery("type", "song")
 		exactArtist := strings.TrimSpace(c.Query("exact_artist"))
 		sources := c.QueryArray("sources")
+		sourcesExplicit := c.Query("sources_present") == "1" || len(sources) > 0
+		c.Set("SelectedSourcesExplicit", sourcesExplicit)
 		var importCollection *importCollectionMeta
 
-		if len(sources) == 0 {
+		if len(sources) == 0 && !sourcesExplicit {
 			sources = defaultSourcesForSearchType(searchType)
 		}
 
@@ -865,6 +867,8 @@ func RegisterMusicRoutes(api, configAPI *gin.RouterGroup) {
 					errorMsg = fmt.Sprintf("解析失败: 暂不支持 %s 平台的此链接类型或解析出错", src)
 				}
 			}
+		} else if len(sources) == 0 && sourcesExplicit {
+			errorMsg = "请至少选择一个搜索源"
 		} else {
 			var wg sync.WaitGroup
 			var mu sync.Mutex
@@ -1060,7 +1064,7 @@ func RegisterMusicRoutes(api, configAPI *gin.RouterGroup) {
 		id := c.Query("id")
 		src := c.Query("source")
 		durStr := c.Query("duration")
-		extra := parseSongExtraQuery(c.Query("extra"))
+		extra := applySongQualityOverride(parseSongExtraQuery(c.Query("extra")), c.Query("quality"))
 
 		if isLocalMusicSource(src) {
 			payload, _ := inspectLocalMusicFile(id, durStr)
@@ -1070,16 +1074,17 @@ func RegisterMusicRoutes(api, configAPI *gin.RouterGroup) {
 
 		var urlStr string
 		var err error
+		previewOnly := false
 
 		if src == "soda" {
-			cookie := core.CM.Get("soda")
-			sodaInst := core.NewSodaClient(cookie)
-			info, sErr := sodaInst.GetDownloadInfo(&model.Song{ID: id, Source: src})
+			tempSong := &model.Song{ID: id, Source: src, Extra: extra}
+			info, sErr := core.ResolveSodaDownloadInfo(tempSong, "")
 			if sErr != nil {
 				c.JSON(200, inspectResolutionFailure(sErr))
 				return
 			}
 			urlStr = info.URL
+			previewOnly = info.Preview
 		} else {
 			fn := core.GetDownloadFunc(src)
 			if fn == nil {
@@ -1142,7 +1147,7 @@ func RegisterMusicRoutes(api, configAPI *gin.RouterGroup) {
 			}
 		}
 
-		c.JSON(200, inspectSuccessPayload(src, urlStr, core.FormatSize(size), bitrate))
+		c.JSON(200, inspectSuccessPayload(src, urlStr, core.FormatSize(size), bitrate, previewOnly))
 	})
 
 	api.GET("/switch_source", func(c *gin.Context) {
@@ -1194,7 +1199,7 @@ func RegisterMusicRoutes(api, configAPI *gin.RouterGroup) {
 		if wantsSaveLocal(c) && !allowSaveLocalRequest(c) {
 			return
 		}
-		extra := parseSongExtraQuery(c.Query("extra"))
+		extra := applySongQualityOverride(parseSongExtraQuery(c.Query("extra")), c.Query("quality"))
 		if album == "" && extra != nil {
 			album = strings.TrimSpace(extra["album"])
 		}
@@ -1220,6 +1225,28 @@ func RegisterMusicRoutes(api, configAPI *gin.RouterGroup) {
 		tempSong.Duration = downloadQueryDuration(c)
 
 		if saveLocal {
+			if core.WebDAVConfigured(settings) && settings.WebDAVDirectOnly {
+				result, err := core.DownloadSongToWebDAVOnly(tempSong, embedMeta, embedMeta, settings.DownloadFilenameTemplate)
+				if err != nil {
+					c.JSON(http.StatusBadGateway, gin.H{"error": err.Error()})
+					return
+				}
+				remoteDir := strings.Trim(strings.TrimSpace(settings.WebDAVDir), "/")
+				payload := gin.H{
+					"status":      "ok",
+					"saved":       false,
+					"webdav":      true,
+					"filename":    result.Filename,
+					"remote_path": "WebDAV:" + remoteDir + "/" + result.Filename,
+					"skipped":     result.Skipped,
+				}
+				if result.Warning != "" {
+					payload["warning"] = result.Warning
+				}
+				c.JSON(http.StatusOK, payload)
+				return
+			}
+
 			// 加载 SQLite 去重集合。
 			allSongsSet, _ := core.LoadDownloadDedupSet()
 			// 旧记录只存了歌名+歌手、没有文件路径，先用本地曲库索引反查一次：
@@ -1239,6 +1266,12 @@ func RegisterMusicRoutes(api, configAPI *gin.RouterGroup) {
 			if !result.Skipped && core.WebDAVConfigured(settings) {
 				if err := core.UploadSongToWebDAV(settings, result.Filename, result.Data); err != nil {
 					webdavError = err.Error()
+				} else if strings.TrimSpace(result.Lyric) != "" && settings.DownloadLyricsToLocal {
+					// 与批量队列双写行为对齐：单曲保存本地时也同步上传 .lrc sidecar
+					lrcName := strings.TrimSuffix(result.Filename, path.Ext(result.Filename)) + ".lrc"
+					if err := core.UploadLyricToWebDAV(settings, lrcName, result.Lyric); err != nil {
+						webdavError = "WebDAV lyric: " + err.Error()
+					}
 				}
 			}
 
@@ -1291,9 +1324,7 @@ func RegisterMusicRoutes(api, configAPI *gin.RouterGroup) {
 		}
 
 		if source == "soda" {
-			cookie := core.CM.Get("soda")
-			sodaInst := core.NewSodaClient(cookie)
-			info, err := sodaInst.GetDownloadInfo(tempSong)
+			info, err := core.ResolveSodaDownloadInfo(tempSong, "")
 			if err != nil {
 				c.String(502, "Soda info error")
 				return
@@ -1493,24 +1524,32 @@ func RegisterMusicRoutes(api, configAPI *gin.RouterGroup) {
 	api.POST("/download_lrc", downloadLRCHandler)
 
 	downloadCoverHandler := func(c *gin.Context) {
-		u := c.Query("url")
+		u := strings.TrimSpace(c.Query("url"))
 		if u == "" {
+			c.Status(http.StatusBadRequest)
 			return
 		}
 		saveLocal := wantsSaveLocal(c)
 		if saveLocal && !allowSaveLocalRequest(c) {
 			return
 		}
-		resp, err := utils.Get(u, utils.WithHeader("User-Agent", core.UA_Common))
-		if err == nil {
-			filename := fmt.Sprintf("%s - %s.jpg", c.Query("name"), c.Query("artist"))
-			if saveLocal {
-				saveWebAssetResponse(c, filename, resp)
-				return
+		data, contentType, err := fetchCoverImage(u, "")
+		if err != nil {
+			if errors.Is(err, errUnsafeCoverURL) {
+				c.Status(http.StatusBadRequest)
+			} else {
+				c.Status(http.StatusBadGateway)
 			}
-			setDownloadHeader(c, filename)
-			c.Data(200, "image/jpeg", resp)
+			return
 		}
+		filename := fmt.Sprintf("%s - %s%s", c.Query("name"), c.Query("artist"), coverFileExtension(contentType))
+		if saveLocal {
+			saveWebAssetResponse(c, filename, data)
+			return
+		}
+		setDownloadHeader(c, filename)
+		c.Header("X-Content-Type-Options", "nosniff")
+		c.Data(200, contentType, data)
 	}
 	api.GET("/download_cover", downloadCoverHandler)
 	api.POST("/download_cover", downloadCoverHandler)
@@ -1522,16 +1561,18 @@ func RegisterMusicRoutes(api, configAPI *gin.RouterGroup) {
 			return
 		}
 
-		data, contentType, err := core.FetchBytesWithMime(u, strings.TrimSpace(c.Query("source")))
-		if err != nil || len(data) == 0 {
-			c.Status(http.StatusBadGateway)
+		data, contentType, err := fetchCoverImage(u, strings.TrimSpace(c.Query("source")))
+		if err != nil {
+			if errors.Is(err, errUnsafeCoverURL) {
+				c.Status(http.StatusBadRequest)
+			} else {
+				c.Status(http.StatusBadGateway)
+			}
 			return
-		}
-		if contentType == "" {
-			contentType = "image/jpeg"
 		}
 
 		c.Header("Cache-Control", "public, max-age=21600")
+		c.Header("X-Content-Type-Options", "nosniff")
 		c.Data(http.StatusOK, contentType, data)
 	})
 
@@ -1589,14 +1630,27 @@ func RegisterMusicRoutes(api, configAPI *gin.RouterGroup) {
 		if records == nil {
 			records = []core.DownloadRecord{}
 		}
+		// 旧版本记录 RelPath 为空，靠去重表兑底反查路径（ResolveDownloadRecordRelPath）。
+		// 后端明确告知每条记录能否本地定位，前端不再自行用 RelPath 判空
+		// （否则旧记录的「打开文件目录」按钮会被误隐藏）。
+		type recordView struct {
+			core.DownloadRecord
+			LocalRevealable bool `json:"localRevealable"`
+		}
+		views := make([]recordView, 0, len(records))
+		for _, r := range records {
+			views = append(views, recordView{DownloadRecord: r, LocalRevealable: core.DownloadRecordLocalRevealable(r)})
+		}
 		c.JSON(200, gin.H{
-			"records":     records,
+			"records":     views,
 			"page":        page,
 			"page_size":   pageSize,
 			"total":       total,
 			"total_pages": totalPages,
 		})
 	})
+
+	configAPI.POST("/api/downloads/records/:id/reveal", revealDownloadRecordFile)
 
 	configAPI.DELETE("/api/downloads/records", func(c *gin.Context) {
 		if err := core.ClearDownloadRecords(); err != nil {
@@ -2083,6 +2137,18 @@ func parseSongExtraQuery(raw string) map[string]string {
 	if len(extra) == 0 {
 		return nil
 	}
+	return extra
+}
+
+func applySongQualityOverride(extra map[string]string, quality string) map[string]string {
+	quality = strings.TrimSpace(quality)
+	if quality == "" {
+		return extra
+	}
+	if extra == nil {
+		extra = make(map[string]string)
+	}
+	extra["quality"] = quality
 	return extra
 }
 

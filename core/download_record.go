@@ -19,13 +19,15 @@ const (
 
 // DownloadRecord keeps the user-visible download history in SQLite.
 type DownloadRecord struct {
-	ID        uint      `gorm:"primaryKey"`
-	Name      string    `gorm:"size:512;not null;index"`
-	Artist    string    `gorm:"size:512;not null;index"`
-	Source    string    `gorm:"size:64;not null"`
-	Status    string    `gorm:"size:32;not null;index"`
-	Error     string    `gorm:"size:1024"`
-	CreatedAt time.Time `gorm:"autoCreateTime;index"`
+	ID         uint      `gorm:"primaryKey"`
+	Name       string    `gorm:"size:512;not null;index"`
+	Artist     string    `gorm:"size:512;not null;index"`
+	Source     string    `gorm:"size:64;not null"`
+	Status     string    `gorm:"size:32;not null;index"`
+	Error      string    `gorm:"size:1024"`
+	RelPath    string    `gorm:"size:1024"`
+	RemoteOnly bool      `gorm:"not null;default:false" json:"-"`
+	CreatedAt  time.Time `gorm:"autoCreateTime;index"`
 }
 
 // DownloadDedupEntry is intentionally separate from the visible history. Clearing
@@ -57,6 +59,25 @@ func SaveDownloadRecord(name, artist, source, status, errStr string) error {
 	return SaveDownloadRecordWithRelPath(name, artist, source, status, errStr, "")
 }
 
+// SaveDownloadRecordWithoutDedup 只写展示用的下载历史，不更新去重索引。
+// WebDAV 直传成功后没有本地文件，不能让去重索引误判为「本地已下载」，
+// 否则切回本地下载模式会被静默跳过。
+func SaveDownloadRecordWithoutDedup(name, artist, source, status, errStr string) error {
+	if err := initDownloadRecordTable(); err != nil {
+		return err
+	}
+	record := DownloadRecord{
+		Name:       cleanDownloadRecordText(name),
+		Artist:     cleanDownloadRecordText(artist),
+		Source:     cleanDownloadRecordText(source),
+		Status:     cleanDownloadRecordText(status),
+		Error:      cleanDownloadRecordText(errStr),
+		RelPath:    "",
+		RemoteOnly: true,
+	}
+	return configDB.Create(&record).Error
+}
+
 // SaveDownloadRecordWithRelPath 同 SaveDownloadRecord，额外记录文件在下载目录内的
 // 相对路径，供后续校验文件是否还在磁盘上。
 func SaveDownloadRecordWithRelPath(name, artist, source, status, errStr, relPath string) error {
@@ -68,11 +89,12 @@ func SaveDownloadRecordWithRelPath(name, artist, source, status, errStr, relPath
 	artist = cleanDownloadRecordText(artist)
 	relPath = cleanDownloadRelPath(relPath)
 	record := DownloadRecord{
-		Name:   name,
-		Artist: artist,
-		Source: cleanDownloadRecordText(source),
-		Status: cleanDownloadRecordText(status),
-		Error:  cleanDownloadRecordText(errStr),
+		Name:    name,
+		Artist:  artist,
+		Source:  cleanDownloadRecordText(source),
+		Status:  cleanDownloadRecordText(status),
+		Error:   cleanDownloadRecordText(errStr),
+		RelPath: relPath,
 	}
 
 	return configDB.Transaction(func(tx *gorm.DB) error {
@@ -160,6 +182,45 @@ func GetDownloadRecordPage(page, pageSize int) ([]DownloadRecord, int64, error) 
 	var records []DownloadRecord
 	err := configDB.Order("created_at DESC, id DESC").Offset((page - 1) * pageSize).Limit(pageSize).Find(&records).Error
 	return records, total, err
+}
+
+// GetDownloadRecord returns one user-visible history row by its stable database ID.
+func GetDownloadRecord(id uint) (DownloadRecord, error) {
+	if err := initDownloadRecordTable(); err != nil {
+		return DownloadRecord{}, err
+	}
+	var record DownloadRecord
+	err := configDB.Where("id = ?", id).First(&record).Error
+	return record, err
+}
+
+// ResolveDownloadRecordRelPath returns the file path recorded with the history
+// row, falling back to the durable de-duplication index for records created by
+// older versions that did not persist RelPath directly.
+func ResolveDownloadRecordRelPath(record DownloadRecord) (string, error) {
+	if record.RemoteOnly {
+		return "", nil
+	}
+	if relPath := cleanDownloadRelPath(record.RelPath); relPath != "" {
+		return relPath, nil
+	}
+	index, err := LoadDownloadDedupSet()
+	if err != nil {
+		return "", err
+	}
+	_, relPath, _ := lookupSongKey(&model.Song{Name: record.Name, Artist: record.Artist}, index)
+	return cleanDownloadRelPath(relPath), nil
+}
+
+// DownloadRecordLocalRevealable reports whether a history row has a usable
+// local file path.  Remote-only records and legacy rows without a resolvable
+// path must not advertise a local reveal action.
+func DownloadRecordLocalRevealable(record DownloadRecord) bool {
+	if record.RemoteOnly {
+		return false
+	}
+	relPath, err := ResolveDownloadRecordRelPath(record)
+	return err == nil && strings.TrimSpace(relPath) != ""
 }
 
 // ClearDownloadRecords clears only the history displayed in the UI. The durable
@@ -343,7 +404,7 @@ func LoadDownloadDedupSet() (DownloadDedupIndex, error) {
 	}
 	if len(entries) == 0 {
 		var records []DownloadRecord
-		if err := configDB.Select("name", "artist").Where("status = ?", DownloadStatusSuccess).Find(&records).Error; err != nil {
+		if err := configDB.Select("name", "artist").Where("status = ? AND remote_only = ?", DownloadStatusSuccess, false).Find(&records).Error; err != nil {
 			return nil, err
 		}
 		if len(records) > 0 {
@@ -430,8 +491,14 @@ func DownloadWithDedupCheck(song *model.Song, outDir string, withCover, withLyri
 func DownloadWithDedupCheckWithTemplate(song *model.Song, outDir string, withCover, withLyrics bool, filenameTemplate string, dedupSet DownloadDedupIndex) (*DownloadedSong, error) {
 	key := SongKey(song)
 	if IsSongStillDownloaded(song, dedupSet, outDir) {
-		_ = SaveDownloadRecord(song.Name, song.Artist, song.Source, DownloadStatusSkipped, "")
-		return &DownloadedSong{Skipped: true, Filename: key}, nil
+		_, relPath, _ := lookupSongKey(song, dedupSet)
+		relPath = cleanDownloadRelPath(relPath)
+		_ = SaveDownloadRecordWithRelPath(song.Name, song.Artist, song.Source, DownloadStatusSkipped, "", relPath)
+		savedPath := ""
+		if relPath != "" {
+			savedPath = filepath.Join(DownloadDirOrDefault(outDir), filepath.FromSlash(relPath))
+		}
+		return &DownloadedSong{Skipped: true, Filename: key, SavedPath: savedPath}, nil
 	}
 
 	var (

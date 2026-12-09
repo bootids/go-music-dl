@@ -6,12 +6,15 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
 	"github.com/gin-gonic/gin"
 	"github.com/guohuiyuan/go-music-dl/core"
+	"github.com/guohuiyuan/music-lib/model"
 )
 
 func TestDownloadQueueAPIPersistsAppendAndRejectsCrossOrigin(t *testing.T) {
@@ -108,7 +111,6 @@ func TestDownloadQueueAPIPersistsAppendAndRejectsCrossOrigin(t *testing.T) {
 	if err != nil || total != 0 {
 		t.Fatal(total, err)
 	}
-
 }
 
 func TestDownloadQueueAPIKeepsDuration(t *testing.T) {
@@ -164,5 +166,99 @@ func TestDownloadQueueAPIKeepsDuration(t *testing.T) {
 			t.Fatal("queued task did not finish")
 		}
 		time.Sleep(10 * time.Millisecond)
+	}
+}
+
+// 队列处理器产出路径约定：普通本地与双写任务的 Path 必须是真实本地路径（reveal
+// 可用），云端位置只进 RemotePath；直传任务 Path 为空、只有 RemotePath。
+func TestQueuedDownloadTaskPaths(t *testing.T) {
+	if err := core.CloseConfigDB(); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("MUSIC_DL_CONFIG_DB", filepath.Join(t.TempDir(), "settings.db"))
+	t.Cleanup(func() {
+		_ = core.CloseConfigDB()
+	})
+
+	downloadDir := t.TempDir()
+	localFilename := "Local Song.flac"
+	localPath := filepath.Join(downloadDir, localFilename)
+	if err := os.WriteFile(localPath, []byte("audio"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	oldDownloadDirect := queueDownloadSongToWebDAVOnly
+	oldDownloadLocal := queueDownloadWithDedupCheck
+	oldUploadSong := queueUploadSongToWebDAV
+	oldUploadLyric := queueUploadLyricToWebDAV
+	t.Cleanup(func() {
+		queueDownloadSongToWebDAVOnly = oldDownloadDirect
+		queueDownloadWithDedupCheck = oldDownloadLocal
+		queueUploadSongToWebDAV = oldUploadSong
+		queueUploadLyricToWebDAV = oldUploadLyric
+	})
+
+	queueDownloadWithDedupCheck = func(*model.Song, string, bool, bool, string, core.DownloadDedupIndex) (*core.DownloadedSong, error) {
+		return &core.DownloadedSong{
+			Data:      []byte("audio"),
+			Filename:  localFilename,
+			SavedPath: localPath,
+		}, nil
+	}
+	queueDownloadSongToWebDAVOnly = func(*model.Song, bool, bool, string) (*core.DownloadedSong, error) {
+		return &core.DownloadedSong{Data: []byte("audio"), Filename: "Direct Song.flac"}, nil
+	}
+	queueUploadSongToWebDAV = func(core.WebSettings, string, []byte) error { return nil }
+	queueUploadLyricToWebDAV = func(core.WebSettings, string, string) error { return nil }
+
+	// 本地 + 同步上传：Path 保留真实本地路径，云端位置进 RemotePath。
+	if err := core.SaveWebSettings(core.WebSettings{
+		WebDAVEnabled:  true,
+		WebDAVURL:      "http://127.0.0.1:1/dav",
+		WebDAVUsername: "u",
+		WebDAVPassword: "p",
+		WebDAVDir:      "music",
+		DownloadDir:    downloadDir,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	outcome, err := processQueuedDownload(core.DownloadTaskInput{
+		Song:      model.Song{ID: "q-1", Source: "qq", Name: "Local Song", Artist: "Artist"},
+		Directory: downloadDir,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if outcome.Path != localPath || strings.HasPrefix(outcome.Path, "WebDAV:") {
+		t.Fatalf("local task Path should be a real local path, got %q", outcome.Path)
+	}
+	if outcome.RemotePath != "WebDAV:music/"+localFilename {
+		t.Fatalf("local task RemotePath = %q, want WebDAV:music/%s", outcome.RemotePath, localFilename)
+	}
+
+	// 直传：Path 必须为空，云端位置只进 RemotePath。
+	if err := core.SaveWebSettings(core.WebSettings{
+		WebDAVEnabled:    true,
+		WebDAVURL:        "http://127.0.0.1:1/dav",
+		WebDAVUsername:   "u",
+		WebDAVPassword:   "p",
+		WebDAVDir:        "music",
+		WebDAVDirectOnly: true,
+		DownloadDir:      downloadDir,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	directOutcome, err := processQueuedDownload(core.DownloadTaskInput{
+		Song:      model.Song{ID: "q-2", Source: "qq", Name: "Direct Song", Artist: "Artist"},
+		Directory: downloadDir,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if directOutcome.Path != "" {
+		t.Fatalf("direct task Path should be empty, got %q", directOutcome.Path)
+	}
+	if directOutcome.RemotePath != "WebDAV:music/Direct Song.flac" {
+		t.Fatalf("direct task RemotePath = %q, want WebDAV:music/Direct Song.flac", directOutcome.RemotePath)
 	}
 }

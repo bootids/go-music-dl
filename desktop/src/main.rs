@@ -15,6 +15,8 @@ use wry::{WebContext, WebViewBuilder};
 
 #[cfg(target_os = "windows")]
 mod taskbar_windows;
+#[cfg(target_os = "windows")]
+mod tray_windows;
 
 #[cfg(target_os = "macos")]
 mod native_macos;
@@ -26,6 +28,8 @@ use std::os::windows::process::CommandExt;
 enum DesktopEvent {
     #[cfg(target_os = "windows")]
     Taskbar(taskbar_windows::TaskbarAction),
+    #[cfg(target_os = "windows")]
+    Tray(tray_windows::TrayAction),
     #[cfg(target_os = "macos")]
     PickDownloadFolder(u64),
 }
@@ -99,7 +103,7 @@ fn main() -> wry::Result<()> {
     let taskbar_log_path = app_data_dir.join("logs").join("desktop-shell.log");
     let log_file = open_log_file(&log_path).ok();
 
-    let temp_binary_path = extract_backend_binary();
+    let backend_binary_path = extract_backend_binary(&app_data_dir);
     let server_url = format!(
         "http://{}:{}{}",
         server_config::HOST,
@@ -108,7 +112,7 @@ fn main() -> wry::Result<()> {
     );
     let server_prefix = server_url.clone();
 
-    let mut child = start_backend(&temp_binary_path, &app_data_dir, log_file.as_ref());
+    let mut child = start_backend(&backend_binary_path, &app_data_dir, log_file.as_ref());
     let startup_content = match child.as_mut() {
         Some(process) => match wait_for_server(process) {
             Ok(()) => StartupContent::ServerUrl(server_url.clone()),
@@ -183,8 +187,12 @@ fn main() -> wry::Result<()> {
     #[cfg(target_os = "windows")]
     let builder = builder
         .with_initialization_script(taskbar_windows::INITIALIZATION_SCRIPT)
+        .with_initialization_script(tray_windows::INITIALIZATION_SCRIPT)
         .with_ipc_handler(|request| {
-            taskbar_windows::handle_playback_state(request.body());
+            let body = request.body();
+            if !tray_windows::handle_settings_ipc(body) {
+                taskbar_windows::handle_playback_state(body);
+            }
         });
 
     #[cfg(target_os = "macos")]
@@ -206,7 +214,7 @@ fn main() -> wry::Result<()> {
     };
 
     #[cfg(target_os = "windows")]
-    {
+    let tray_available = {
         use tao::platform::windows::WindowExtWindows;
 
         if let Err(error) =
@@ -215,9 +223,27 @@ fn main() -> wry::Result<()> {
             taskbar_windows::record_unavailable(&taskbar_log_path, &error);
             eprintln!("Taskbar thumbnail toolbar is unavailable: {error}");
         }
-    }
+        match tray_windows::install(window.hwnd(), event_loop.create_proxy()) {
+            Ok(()) => true,
+            Err(error) => {
+                eprintln!("System tray is unavailable: {error}");
+                false
+            }
+        }
+    };
 
     let webview = builder.build()?;
+
+    #[cfg(target_os = "windows")]
+    {
+        let initial_settings = fetch_initial_desktop_settings();
+        tray_windows::apply_settings(initial_settings);
+        if tray_available
+            && (tray_windows::startup_args_minimized() || initial_settings.start_minimized)
+        {
+            window.set_visible(false);
+        }
+    }
 
     #[cfg(target_os = "macos")]
     native_macos::install_native_menu();
@@ -237,6 +263,40 @@ fn main() -> wry::Result<()> {
                     );
                 }
             }
+            #[cfg(target_os = "windows")]
+            tao::event::Event::UserEvent(DesktopEvent::Tray(action)) => match action {
+                tray_windows::TrayAction::Show => {
+                    window.set_visible(true);
+                    window.set_minimized(false);
+                    window.set_focus();
+                }
+                tray_windows::TrayAction::ToggleVisible => {
+                    if window.is_visible() {
+                        window.set_visible(false);
+                    } else {
+                        window.set_visible(true);
+                        window.set_minimized(false);
+                        window.set_focus();
+                    }
+                }
+                tray_windows::TrayAction::Player(player_action) => {
+                    let script = taskbar_windows::control_script(player_action);
+                    if let Err(error) = webview.evaluate_script(&script) {
+                        eprintln!(
+                            "Failed to run tray player control {}: {}",
+                            player_action.as_str(),
+                            error
+                        );
+                    }
+                }
+                tray_windows::TrayAction::Exit => {
+                    tray_windows::shutdown();
+                    taskbar_windows::shutdown();
+                    window.set_visible(false);
+                    cleanup_runtime(&mut child);
+                    *control_flow = ControlFlow::Exit;
+                }
+            },
             #[cfg(target_os = "macos")]
             tao::event::Event::UserEvent(DesktopEvent::PickDownloadFolder(id)) => {
                 let path = native_macos::pick_folder();
@@ -251,60 +311,105 @@ fn main() -> wry::Result<()> {
                 ..
             } => {
                 #[cfg(target_os = "windows")]
-                taskbar_windows::shutdown();
+                if tray_available && tray_windows::should_close_to_tray() {
+                    window.set_visible(false);
+                    return;
+                }
+
+                #[cfg(target_os = "windows")]
+                {
+                    tray_windows::shutdown();
+                    taskbar_windows::shutdown();
+                }
 
                 window.set_visible(false);
-                cleanup_runtime(&mut child, &temp_binary_path);
+                cleanup_runtime(&mut child);
                 *control_flow = ControlFlow::Exit;
             }
             tao::event::Event::LoopDestroyed => {
                 #[cfg(target_os = "windows")]
-                taskbar_windows::shutdown();
+                {
+                    tray_windows::shutdown();
+                    taskbar_windows::shutdown();
+                }
 
-                cleanup_runtime(&mut child, &temp_binary_path);
+                cleanup_runtime(&mut child);
             }
             _ => {}
         }
     });
 }
 
-fn cleanup_runtime(child: &mut Option<BackendProcess>, temp_binary_path: &Path) {
+fn cleanup_runtime(child: &mut Option<BackendProcess>) {
     if let Some(child) = child.as_mut() {
         child.stop();
     }
-
-    for _ in 0..5 {
-        if fs::remove_file(temp_binary_path).is_ok() || !temp_binary_path.exists() {
-            break;
-        }
-        thread::sleep(Duration::from_millis(50));
-    }
 }
 
-fn extract_backend_binary() -> PathBuf {
-    let temp_dir = env::temp_dir();
-    let unique_name = format!("{}_{}", std::process::id(), server_config::BINARY_NAME);
-    let temp_binary_path = temp_dir.join(unique_name);
+fn backend_binary_path(app_data_dir: &Path) -> PathBuf {
+    app_data_dir
+        .join("runtime")
+        .join(server_config::BINARY_NAME)
+}
 
-    if temp_binary_path.exists() {
-        let _ = fs::remove_file(&temp_binary_path);
+fn extract_backend_binary(app_data_dir: &Path) -> PathBuf {
+    let binary_path = backend_binary_path(app_data_dir);
+    let runtime_dir = binary_path
+        .parent()
+        .expect("backend binary path should have a parent");
+    fs::create_dir_all(runtime_dir).expect("Failed to create backend runtime directory");
+
+    // Keep the executable at a stable path and filename. Windows Firewall
+    // remembers rules by executable path; a PID-suffixed temp file makes the
+    // firewall prompt again on every launch.
+    let needs_write = match fs::read(&binary_path) {
+        Ok(existing) => existing != MUSIC_DL_BINARY,
+        Err(_) => true,
+    };
+    if needs_write {
+        let new_binary_path = runtime_dir.join(format!("{}.new", server_config::BINARY_NAME));
+        fs::write(&new_binary_path, MUSIC_DL_BINARY)
+            .expect("Failed to write embedded backend binary");
+
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+
+            let mut perms = fs::metadata(&new_binary_path)
+                .expect("Failed to read backend metadata")
+                .permissions();
+            perms.set_mode(0o755);
+            fs::set_permissions(&new_binary_path, perms)
+                .expect("Failed to make embedded backend executable");
+        }
+
+        match fs::rename(&new_binary_path, &binary_path) {
+            Ok(()) => {}
+            Err(err) => {
+                let _ = fs::remove_file(&new_binary_path);
+                // A backend from a previous instance may still be running from
+                // the stable path. Keep using that copy instead of forcing a
+                // new temp filename (which would trigger the firewall again).
+                if !binary_path.exists() {
+                    panic!("Failed to install embedded backend binary: {err}");
+                }
+            }
+        }
     }
-
-    fs::write(&temp_binary_path, MUSIC_DL_BINARY).expect("Failed to write embedded backend binary");
 
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
 
-        let mut perms = fs::metadata(&temp_binary_path)
+        let mut perms = fs::metadata(&binary_path)
             .expect("Failed to read backend metadata")
             .permissions();
         perms.set_mode(0o755);
-        fs::set_permissions(&temp_binary_path, perms)
+        fs::set_permissions(&binary_path, perms)
             .expect("Failed to make embedded backend executable");
     }
 
-    temp_binary_path
+    binary_path
 }
 
 fn start_backend(
@@ -424,6 +529,58 @@ fn is_server_ready() -> bool {
 
     let head = String::from_utf8_lossy(&response[..bytes_read]);
     head.contains(" 200 ") || head.contains(" 301 ") || head.contains(" 302 ")
+}
+
+#[cfg(target_os = "windows")]
+fn fetch_initial_desktop_settings() -> tray_windows::DesktopSettingsState {
+    let mut state = tray_windows::DesktopSettingsState::default();
+    let Ok(port) = server_config::PORT.parse::<u16>() else {
+        return state;
+    };
+    let addr = SocketAddr::from(([127, 0, 0, 1], port));
+    let Ok(mut stream) =
+        TcpStream::connect_timeout(&addr, Duration::from_millis(server_config::CONNECT_TIMEOUT_MS))
+    else {
+        return state;
+    };
+    let _ = stream.set_read_timeout(Some(Duration::from_secs(2)));
+    let _ = stream.set_write_timeout(Some(Duration::from_secs(2)));
+    let request = format!(
+        "GET /music/settings HTTP/1.1\r\nHost: {}\r\nConnection: close\r\n\r\n",
+        server_config::HOST
+    );
+    if stream.write_all(request.as_bytes()).is_err() {
+        return state;
+    }
+    let mut body = String::new();
+    if stream.read_to_string(&mut body).is_err() {
+        return state;
+    }
+    if let Some(val) = parse_json_bool_field(&body, "closeToTray") {
+        state.close_to_tray = val;
+    }
+    if let Some(val) = parse_json_bool_field(&body, "autoStart") {
+        state.auto_start = val;
+    }
+    if let Some(val) = parse_json_bool_field(&body, "startMinimized") {
+        state.start_minimized = val;
+    }
+    state
+}
+
+#[cfg(target_os = "windows")]
+fn parse_json_bool_field(raw: &str, field: &str) -> Option<bool> {
+    let needle = format!("\"{field}\"");
+    let idx = raw.find(&needle)?;
+    let after = raw[idx + needle.len()..].trim_start();
+    let after = after.strip_prefix(':')?.trim_start();
+    if after.starts_with("true") {
+        Some(true)
+    } else if after.starts_with("false") {
+        Some(false)
+    } else {
+        None
+    }
 }
 
 fn open_log_file(log_path: &Path) -> io::Result<std::fs::File> {
@@ -647,4 +804,26 @@ fn prepare_app_data_dir() -> io::Result<PathBuf> {
 #[cfg(any(target_os = "macos", all(unix, not(target_os = "macos"))))]
 fn home_dir() -> Option<PathBuf> {
     env::var_os("HOME").map(PathBuf::from)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn backend_binary_path_stays_stable_across_launches() {
+        let root = env::temp_dir().join("music-dl-desktop-backend-path-test");
+        let first = backend_binary_path(&root);
+        let second = backend_binary_path(&root);
+
+        assert_eq!(first, second);
+        assert_eq!(
+            first.file_name().unwrap(),
+            std::ffi::OsStr::new(server_config::BINARY_NAME)
+        );
+        assert_eq!(
+            first.parent().unwrap().file_name().unwrap(),
+            std::ffi::OsStr::new("runtime")
+        );
+    }
 }

@@ -28,6 +28,51 @@ const DOWNLOAD_DIR_PRESETS = new Set(DOWNLOAD_DIR_PRESET_VALUES);
 const DEFAULT_UPDATE_REPO_URL = "https://github.com/guohuiyuan/go-music-dl";
 const DEFAULT_GITHUB_PROXY_URL = "https://edgeone.gh-proxy.com";
 const DEFAULT_DOWNLOAD_TIP_DURATION = 8;
+const DEFAULT_AUDIO_QUALITY = "high";
+const DEFAULT_AUDIO_QUALITY_OPTIONS = Object.freeze([
+  { value: "master", label: "臻品母带", format: "flac", bitrate: 0, vip: true },
+  { value: "atmos_51", label: "全景声 5.1", format: "flac", bitrate: 0, vip: true },
+  { value: "atmos", label: "全景声 2.0", format: "flac", bitrate: 0, vip: true },
+  { value: "spatial", label: "空间音频", format: "m4a", bitrate: 0, vip: true },
+  { value: "hires", label: "Hi-Res 无损", format: "flac", bitrate: 0, vip: true },
+  { value: "lossless", label: "无损音质", format: "flac", bitrate: 0, vip: true },
+  { value: "ultra", label: "超高品质", format: "ogg", bitrate: 640, vip: true },
+  { value: "high", label: "高品质", format: "mp3", bitrate: 320, vip: false },
+  { value: "higher", label: "较高品质", format: "mp3", bitrate: 192, vip: false },
+  { value: "standard", label: "标准音质", format: "mp3", bitrate: 128, vip: false },
+  { value: "low", label: "低品质", format: "mp3", bitrate: 64, vip: false },
+  { value: "preview", label: "试听片段", format: "m4a", bitrate: 0, vip: false },
+]);
+const AUDIO_QUALITY_SOURCES = Object.freeze([
+  "netease",
+  "qq",
+  "kugou",
+  "kuwo",
+  "migu",
+  "soda",
+  "apple",
+  "spotify",
+  "qianqian",
+  "joox",
+  "bilibili",
+  "fivesing",
+  "jamendo",
+]);
+const AUDIO_QUALITY_SOURCE_LABELS = Object.freeze({
+  qq: "QQ 音乐",
+  netease: "网易云音乐",
+  kugou: "酷狗音乐",
+  kuwo: "酷我音乐",
+  migu: "咪咕音乐",
+  soda: "汽水音乐",
+  qianqian: "千千音乐",
+  apple: "Apple Music",
+  spotify: "Spotify",
+  fivesing: "5sing",
+  jamendo: "Jamendo",
+  joox: "JOOX",
+  bilibili: "Bilibili",
+});
 const OPEN_CONFIG_QUERY = "open_config";
 const SCHEDULED_PLAYBACK_STORAGE_KEY = "musicdl:scheduledStop";
 const SCHEDULED_PLAYBACK_LEGACY_STORAGE_KEY = "musicdl:scheduledPlayback";
@@ -41,10 +86,16 @@ const GITHUB_PROXY_PRESETS = [
 const DEFAULT_SHORTCUT_PLAY_PAUSE = "Space";
 const DEFAULT_LYRIC_FONT_FAMILY = "system";
 const DEFAULT_LYRIC_FONT_SIZE = 24;
+const DEFAULT_THEME_MODE = "light";
+const DEFAULT_ACCENT_COLOR = "#10b981";
+const DEFAULT_LYRIC_HIGHLIGHT_COLOR = "#10b981";
+const SYSTEM_THEME_QUERY = window.matchMedia
+  ? window.matchMedia("(prefers-color-scheme: dark)")
+  : null;
 const LYRIC_FONT_FAMILIES = Object.freeze({
   system:
-    '-apple-system, BlinkMacSystemFont, "Segoe UI", "Microsoft YaHei", sans-serif',
-  sans: '"Segoe UI", "Microsoft YaHei", "PingFang SC", "Noto Sans CJK SC", sans-serif',
+    '"Segoe UI", "Microsoft YaHei UI", "Microsoft YaHei", "Noto Sans CJK SC", "PingFang SC", -apple-system, BlinkMacSystemFont, sans-serif',
+  sans: '"Segoe UI", "Microsoft YaHei UI", "Microsoft YaHei", "Noto Sans CJK SC", "PingFang SC", sans-serif',
   serif: '"Songti SC", SimSun, "Noto Serif CJK SC", serif',
   yahei: '"Microsoft YaHei", "PingFang SC", sans-serif',
   pingfang: '"PingFang SC", "Microsoft YaHei", sans-serif',
@@ -61,16 +112,19 @@ function isLocalMusicSourceValue(source) {
 let webSettings = {
   embedDownload: true,
   downloadLyricsToLocal: false,
-  downloadToLocal: true,
+  webdavDirectOnly: false,
   downloadDir: "data/downloads",
   downloadFilenameTemplate: "{name} - {artist}",
   downloadTipDuration: DEFAULT_DOWNLOAD_TIP_DURATION,
+  defaultAudioQuality: DEFAULT_AUDIO_QUALITY,
+  audioQualityDefaults: {},
   webdavEnabled: false,
   webdavUrl: "",
   webdavUsername: "",
   webdavPassword: "",
   webdavDir: "music-dl",
   disableFloatingLyrics: false,
+  bluetoothLyric: false,
   webPageSize: DEFAULT_WEB_PAGE_SIZE,
   cliPageSize: DEFAULT_CLI_PAGE_SIZE,
   autoCheckUpdate: true,
@@ -98,22 +152,39 @@ let webSettings = {
   shortcutSeekForward: "",
   lyricFontFamily: DEFAULT_LYRIC_FONT_FAMILY,
   lyricFontSize: DEFAULT_LYRIC_FONT_SIZE,
+  themeMode: DEFAULT_THEME_MODE,
+  accentColor: DEFAULT_ACCENT_COLOR,
+  lyricHighlightColor: DEFAULT_LYRIC_HIGHLIGHT_COLOR,
+  closeToTray: true,
+  autoStart: false,
+  startMinimized: false,
+  lanControlEnabled: false,
+  normalizePlaybackVolume: false,
 };
+
+let appearancePreviewSettings = null;
+let audioQualityChoices = {};
+let audioQualityOptions = {};
+let audioQualityWarnings = {};
+let lanControlRuntime = null;
 
 function normalizeWebSettings(raw) {
   const next = {
     embedDownload: true,
     downloadLyricsToLocal: false,
-    downloadToLocal: true,
+    webdavDirectOnly: false,
     downloadDir: "data/downloads",
     downloadFilenameTemplate: "{name} - {artist}",
     downloadTipDuration: DEFAULT_DOWNLOAD_TIP_DURATION,
+    defaultAudioQuality: DEFAULT_AUDIO_QUALITY,
+    audioQualityDefaults: {},
     webdavEnabled: false,
     webdavUrl: "",
     webdavUsername: "",
     webdavPassword: "",
     webdavDir: "music-dl",
     disableFloatingLyrics: false,
+    bluetoothLyric: false,
     webPageSize: DEFAULT_WEB_PAGE_SIZE,
     cliPageSize: DEFAULT_CLI_PAGE_SIZE,
     autoCheckUpdate: true,
@@ -141,6 +212,14 @@ function normalizeWebSettings(raw) {
     shortcutSeekForward: "",
     lyricFontFamily: DEFAULT_LYRIC_FONT_FAMILY,
     lyricFontSize: DEFAULT_LYRIC_FONT_SIZE,
+    themeMode: DEFAULT_THEME_MODE,
+    accentColor: DEFAULT_ACCENT_COLOR,
+    lyricHighlightColor: DEFAULT_LYRIC_HIGHLIGHT_COLOR,
+    closeToTray: true,
+    autoStart: false,
+    startMinimized: false,
+    lanControlEnabled: false,
+    normalizePlaybackVolume: false,
   };
   normalizeForkWebSettings(next, raw);
 
@@ -169,8 +248,23 @@ function normalizeWebSettings(raw) {
   ) {
     next.downloadTipDuration = Math.min(raw.downloadTipDuration, 60);
   }
+  if (typeof raw.defaultAudioQuality === "string") {
+    next.defaultAudioQuality = normalizeAudioQuality(raw.defaultAudioQuality);
+  }
+  if (
+    raw.audioQualityDefaults &&
+    typeof raw.audioQualityDefaults === "object" &&
+    !Array.isArray(raw.audioQualityDefaults)
+  ) {
+    next.audioQualityDefaults = normalizeAudioQualityDefaults(
+      raw.audioQualityDefaults,
+    );
+  }
   if (typeof raw.webdavEnabled === "boolean") {
     next.webdavEnabled = raw.webdavEnabled;
+  }
+  if (typeof raw.webdavDirectOnly === "boolean") {
+    next.webdavDirectOnly = raw.webdavDirectOnly;
   }
   if (typeof raw.webdavUrl === "string" && raw.webdavUrl.trim() !== "") {
     next.webdavUrl = raw.webdavUrl.trim();
@@ -189,6 +283,9 @@ function normalizeWebSettings(raw) {
   }
   if (typeof raw.disableFloatingLyrics === "boolean") {
     next.disableFloatingLyrics = raw.disableFloatingLyrics;
+  }
+  if (typeof raw.bluetoothLyric === "boolean") {
+    next.bluetoothLyric = raw.bluetoothLyric;
   }
   if (Number.isInteger(raw.webPageSize) && raw.webPageSize > 0) {
     next.webPageSize = Math.min(raw.webPageSize, 500);
@@ -280,7 +377,367 @@ function normalizeWebSettings(raw) {
   if (Number.isInteger(raw.lyricFontSize)) {
     next.lyricFontSize = Math.max(14, Math.min(48, raw.lyricFontSize));
   }
+  next.themeMode = normalizeThemeMode(raw.themeMode);
+  next.accentColor = normalizeWebColor(
+    raw.accentColor,
+    DEFAULT_ACCENT_COLOR,
+  );
+  next.lyricHighlightColor = normalizeWebColor(
+    raw.lyricHighlightColor,
+    DEFAULT_LYRIC_HIGHLIGHT_COLOR,
+  );
+  if (typeof raw.closeToTray === "boolean") {
+    next.closeToTray = raw.closeToTray;
+  }
+  if (typeof raw.autoStart === "boolean") {
+    next.autoStart = raw.autoStart;
+  }
+  if (typeof raw.startMinimized === "boolean") {
+    next.startMinimized = raw.startMinimized;
+  }
+  if (typeof raw.lanControlEnabled === "boolean") {
+    next.lanControlEnabled = raw.lanControlEnabled;
+  }
+  if (typeof raw.normalizePlaybackVolume === "boolean") {
+    next.normalizePlaybackVolume = raw.normalizePlaybackVolume;
+  }
   return next;
+}
+
+function canonicalAudioQuality(value) {
+  switch (String(value || "").trim().toLowerCase()) {
+    case "":
+      return "";
+    case "auto":
+      return "auto";
+    case "preview":
+    case "sample":
+    case "trial":
+    case "try":
+      return "preview";
+    case "low":
+    case "64":
+    case "64k":
+    case "lq":
+      return "low";
+    case "standard":
+    case "128":
+    case "128k":
+    case "m500":
+      return "standard";
+    case "higher":
+    case "192":
+    case "192k":
+    case "medium":
+      return "higher";
+    case "high":
+    case "320":
+    case "320k":
+    case "m800":
+      return "high";
+    case "hires":
+    case "hi_res":
+    case "hi-res":
+    case "24bit":
+    case "sq":
+    case "zq":
+    case "zq24":
+      return "hires";
+    case "lossless":
+    case "flac":
+    case "f000":
+      return "lossless";
+    case "ultra":
+    case "640":
+    case "640k":
+    case "ogg":
+    case "o801":
+      return "ultra";
+    case "atmos":
+    case "q000":
+    case "dolby":
+      return "atmos";
+    case "spatial":
+    case "sky":
+    case "jyeffect":
+      return "spatial";
+    case "vivid":
+      return "vivid";
+    case "atmos_51":
+    case "spatial_51":
+    case "5.1":
+    case "q001":
+      return "atmos_51";
+    case "master":
+    case "ai00":
+    case "jymaster":
+      return "master";
+    default:
+      return "";
+  }
+}
+
+function normalizeAudioQuality(value) {
+  return canonicalAudioQuality(value) || DEFAULT_AUDIO_QUALITY;
+}
+
+function normalizeAudioQualityDefaults(raw) {
+  const defaults = {};
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) return defaults;
+  for (const [source, value] of Object.entries(raw)) {
+    const sourceKey = String(source || "")
+      .trim()
+      .toLowerCase();
+    const quality = canonicalAudioQuality(value);
+    if (sourceKey && quality) defaults[sourceKey] = quality;
+  }
+  return defaults;
+}
+
+function normalizeAudioQualityOptions(raw) {
+  if (!Array.isArray(raw)) return null;
+  const allowed = new Set([
+    "auto",
+    "preview",
+    "low",
+    "standard",
+    "higher",
+    "high",
+    "lossless",
+    "hires",
+    "ultra",
+    "spatial",
+    "vivid",
+    "atmos",
+    "atmos_51",
+    "master",
+  ]);
+  const options = [];
+  const seen = new Set();
+  for (const item of raw) {
+    if (!item || typeof item !== "object") continue;
+    const value = String(item.value || "").trim().toLowerCase();
+    if (!allowed.has(value) || seen.has(value)) continue;
+    seen.add(value);
+    options.push({
+      value,
+      label: String(item.label || value),
+      format: String(item.format || ""),
+      bitrate: Number.isFinite(item.bitrate) ? item.bitrate : 0,
+      vip: item.vip === true,
+    });
+  }
+  return options;
+}
+
+function applyAudioQualityRuntimeOptions(payload) {
+  if (!payload || typeof payload !== "object") return;
+  if (
+    payload.audioQualityChoices &&
+    typeof payload.audioQualityChoices === "object"
+  ) {
+    const nextChoices = {};
+    for (const [rawSource, rawOptions] of Object.entries(
+      payload.audioQualityChoices,
+    )) {
+      const source = String(rawSource || "")
+        .trim()
+        .toLowerCase();
+      const options = normalizeAudioQualityOptions(rawOptions);
+      if (source && options) {
+        nextChoices[source] = options;
+      }
+    }
+    audioQualityChoices = nextChoices;
+  }
+  if (
+    payload.audioQualityOptions &&
+    typeof payload.audioQualityOptions === "object"
+  ) {
+    const nextOptions = {};
+    for (const [source, rawOptions] of Object.entries(
+      payload.audioQualityOptions,
+    )) {
+      const sourceKey = String(source || "")
+        .trim()
+        .toLowerCase();
+      const options = normalizeAudioQualityOptions(rawOptions);
+      if (sourceKey && options) {
+        nextOptions[sourceKey] = options;
+      }
+    }
+    audioQualityOptions = nextOptions;
+  }
+  audioQualityWarnings =
+    payload.audioQualityWarnings &&
+    typeof payload.audioQualityWarnings === "object"
+      ? {...payload.audioQualityWarnings}
+      : {};
+}
+
+function audioQualityOptionText(option) {
+  const labelHasBitrate =
+    option.bitrate > 0 &&
+    new RegExp(`(^|\\D)${option.bitrate}\\s*k`, "i").test(option.label);
+  return (
+    option.label +
+    (option.format ? ` · ${option.format.toUpperCase()}` : "") +
+    (option.bitrate && !labelHasBitrate ? ` · ${option.bitrate} kbps` : "")
+  );
+}
+
+function orderedAudioQualitySources() {
+  const container = document.getElementById("setting-audio-quality-sources");
+  const configured = String(container?.dataset.sourceOrder || "")
+    .split(",")
+    .map((source) => source.trim().toLowerCase())
+    .filter(Boolean);
+  const candidates = [
+    ...configured,
+    ...AUDIO_QUALITY_SOURCES,
+    ...Object.keys(audioQualityChoices),
+    ...Object.keys(audioQualityOptions),
+  ];
+  const seen = new Set();
+  return candidates.filter((source) => {
+    if (
+      !source ||
+      seen.has(source) ||
+      source === LOCAL_MUSIC_SOURCE ||
+      source === LEGACY_LOCAL_MUSIC_SOURCE
+    ) {
+      return false;
+    }
+    seen.add(source);
+    return true;
+  });
+}
+
+function populateAudioQualityDefaults(preferred) {
+  const container = document.getElementById("setting-audio-quality-sources");
+  const preferredDefaults = normalizeAudioQualityDefaults(preferred);
+  const currentDefaults = normalizeAudioQualityDefaults(
+    webSettings.audioQualityDefaults,
+  );
+  const result = {};
+  if (!container) return {...currentDefaults, ...preferredDefaults};
+
+  container.replaceChildren();
+  for (const source of orderedAudioQualitySources()) {
+    const hasRuntimeChoices = Object.prototype.hasOwnProperty.call(
+      audioQualityChoices,
+      source,
+    );
+    const hasRuntimeOptions = Object.prototype.hasOwnProperty.call(
+      audioQualityOptions,
+      source,
+    );
+    const availableOptions = hasRuntimeOptions
+      ? audioQualityOptions[source] || []
+      : [];
+    let choices = hasRuntimeChoices ? audioQualityChoices[source] || [] : [];
+    if (!choices.length && availableOptions.length) {
+      choices = availableOptions;
+    }
+    if (!choices.length && !hasRuntimeChoices) {
+      choices = DEFAULT_AUDIO_QUALITY_OPTIONS.filter(
+        (option) =>
+          option.value === "high" || option.value === "standard",
+      );
+    }
+
+    const row = document.createElement("div");
+    row.className = "audio-quality-source-row";
+    const label = document.createElement("strong");
+    label.className = "audio-quality-source-label";
+    label.textContent = AUDIO_QUALITY_SOURCE_LABELS[source] || source;
+    row.appendChild(label);
+
+    const group = document.createElement("div");
+    group.id = `setting-audio-quality-${source}`;
+    group.className = "audio-quality-choice-group";
+    group.setAttribute("role", "radiogroup");
+    group.setAttribute(
+      "aria-label",
+      `${AUDIO_QUALITY_SOURCE_LABELS[source] || source}默认音质`,
+    );
+    group.setAttribute(
+      "aria-describedby",
+      "setting-default-audio-quality-hint",
+    );
+    const availableValues = new Set(
+      availableOptions.map((option) => option.value),
+    );
+    const requested = normalizeAudioQuality(
+      preferredDefaults[source] ||
+        currentDefaults[source] ||
+        webSettings.defaultAudioQuality ||
+        DEFAULT_AUDIO_QUALITY,
+    );
+    const selectedValue = availableValues.has(requested)
+      ? requested
+      : availableValues.has(DEFAULT_AUDIO_QUALITY)
+        ? DEFAULT_AUDIO_QUALITY
+        : availableOptions[0]?.value || "";
+    if (selectedValue) result[source] = selectedValue;
+
+    for (const option of choices) {
+      const available = availableValues.has(option.value);
+      const choice = document.createElement("label");
+      choice.className = "audio-quality-choice";
+      choice.classList.toggle("is-disabled", !available);
+      choice.title = available
+        ? audioQualityOptionText(option)
+        : `${audioQualityOptionText(option)}（当前 Cookie 不可用）`;
+
+      const input = document.createElement("input");
+      input.type = "radio";
+      input.name = `setting-audio-quality-${source}`;
+      input.value = option.value;
+      input.dataset.audioQualitySource = source;
+      input.dataset.audioQualityValue = option.value;
+      input.checked = available && option.value === selectedValue;
+      input.disabled = !available;
+
+      const text = document.createElement("span");
+      text.textContent = audioQualityOptionText(option);
+      choice.append(input, text);
+      group.appendChild(choice);
+    }
+    row.appendChild(group);
+    if (!availableOptions.length) {
+      const empty = document.createElement("span");
+      empty.className = "audio-quality-source-empty";
+      empty.textContent = "当前 Cookie 无可播放音质";
+      row.appendChild(empty);
+    }
+    container.appendChild(row);
+  }
+  const hint = document.getElementById("setting-default-audio-quality-hint");
+  if (hint) {
+    const warnings = Object.entries(audioQualityWarnings).map(
+      ([source, warning]) =>
+        `${AUDIO_QUALITY_SOURCE_LABELS[source] || source}：${warning}`,
+    );
+    hint.textContent = warnings.length
+      ? `部分平台暂时无法刷新：${warnings.join("；")}`
+      : "全部音质档位始终显示；灰色档位表示当前 Cookie 不可用。单曲缺少所选档位时会自动向下回退到可播放档位。";
+  }
+  return result;
+}
+
+function applyHighestAvailableAudioQualityDefaults(preferred, sources) {
+  const result = normalizeAudioQualityDefaults(preferred);
+  for (const rawSource of sources || []) {
+    const source = String(rawSource || "")
+      .trim()
+      .toLowerCase();
+    const highest = canonicalAudioQuality(
+      audioQualityOptions[source]?.[0]?.value,
+    );
+    if (source && highest) result[source] = highest;
+  }
+  return result;
 }
 
 function loadWebSettingsFromCache() {
@@ -394,7 +851,45 @@ function bindWebDAVSettingEvents() {
   toggle.addEventListener("change", () => {
     const fields = document.getElementById("webdav-settings-fields");
     if (fields) fields.style.display = toggle.checked ? "block" : "none";
+    syncDownloadTargetHint();
   });
+  const localToggle = document.getElementById("setting-webdav-direct-only");
+  if (localToggle && localToggle.dataset.bound !== "1") {
+    localToggle.dataset.bound = "1";
+    localToggle.addEventListener("change", syncDownloadTargetHint);
+  }
+  const webdavUrlInput = document.getElementById("setting-webdav-url");
+  if (webdavUrlInput && webdavUrlInput.dataset.bound !== "1") {
+    webdavUrlInput.dataset.bound = "1";
+    webdavUrlInput.addEventListener("input", syncDownloadTargetHint);
+  }
+}
+
+function syncDownloadTargetHint() {
+  const directToggle = document.getElementById("setting-webdav-direct-only");
+  const hint = document.getElementById("download-target-hint");
+  if (!hint) return;
+  // 「仅直传 WebDAV」开关（webdavDirectOnly）：开启后音频不落本地磁盘。
+  // WebDAV 未配置时开关不生效，下载保持原有本地保存 + 同步上传行为。
+  const directOnly = directToggle ? directToggle.checked : false;
+  const webdavToggle = document.getElementById("setting-webdav-enabled");
+  const webdavEnabled = webdavToggle ? webdavToggle.checked : false;
+  const webdavUrlInput = document.getElementById("setting-webdav-url");
+  const webdavUrl = webdavUrlInput ? webdavUrlInput.value.trim() : "";
+  const webdav = webdavEnabled && webdavUrl !== "";
+  if (directOnly && !webdav) {
+    hint.textContent = webdavEnabled
+      ? "[注意] WebDAV 服务器地址未填写，下载将回落到本地目录保存。"
+      : "[注意] 未启用 WebDAV，下载将回落到本地目录保存。";
+    return;
+  }
+  if (directOnly && webdav) {
+    hint.textContent = "当前配置：仅上传 WebDAV，不写入本地磁盘。";
+  } else if (webdav) {
+    hint.textContent = "当前配置：保存到本地目录，并同步上传 WebDAV。";
+  } else {
+    hint.textContent = "当前配置：仅保存到本地目录。";
+  }
 }
 
 function floatingLyricsEnabled() {
@@ -586,6 +1081,233 @@ function normalizeLyricFontSize(value) {
   return Math.max(14, Math.min(48, size));
 }
 
+function normalizeThemeMode(value) {
+  const normalized = String(value || "").trim().toLowerCase();
+  return ["light", "dark", "system"].includes(normalized)
+    ? normalized
+    : DEFAULT_THEME_MODE;
+}
+
+function normalizeWebColor(value, fallback) {
+  const normalized = String(value || "").trim().toLowerCase();
+  return /^#[0-9a-f]{6}$/.test(normalized) ? normalized : fallback;
+}
+
+function resolvedThemeMode() {
+  const mode = normalizeThemeMode(webSettings.themeMode);
+  if (mode !== "system") return mode;
+  return SYSTEM_THEME_QUERY?.matches ? "dark" : "light";
+}
+
+function applyThemeAppearance(appearance = webSettings) {
+  const root = document.documentElement;
+  const accent = normalizeWebColor(
+    appearance.accentColor,
+    DEFAULT_ACCENT_COLOR,
+  );
+  const lyricHighlight = normalizeWebColor(
+    appearance.lyricHighlightColor,
+    DEFAULT_LYRIC_HIGHLIGHT_COLOR,
+  );
+  const themeMode = normalizeThemeMode(appearance.themeMode);
+  const theme =
+    themeMode === "system"
+      ? SYSTEM_THEME_QUERY?.matches
+        ? "dark"
+        : "light"
+      : themeMode;
+  const rgb = [1, 3, 5].map((offset) =>
+    Number.parseInt(accent.slice(offset, offset + 2), 16),
+  );
+  const strongRGB = rgb.map((channel) => Math.round(channel * 0.82));
+  const deepRGB = rgb.map((channel) => Math.round(channel * 0.7));
+  const lightRGB = rgb.map((channel) => Math.round(channel + (255 - channel) * 0.24));
+
+  root.dataset.theme = theme;
+  root.dataset.themeMode = themeMode;
+  root.style.colorScheme = theme;
+  root.style.setProperty("--primary-color", accent);
+  root.style.setProperty("--primary-rgb", rgb.join(", "));
+  root.style.setProperty("--primary-strong-rgb", strongRGB.join(", "));
+  root.style.setProperty("--primary-deep-rgb", deepRGB.join(", "));
+  root.style.setProperty("--primary-light-rgb", lightRGB.join(", "));
+  root.style.setProperty(
+    "--primary-strong",
+    `color-mix(in srgb, ${accent} 82%, #000)`,
+  );
+  root.style.setProperty(
+    "--primary-deep",
+    `color-mix(in srgb, ${accent} 70%, #000)`,
+  );
+  root.style.setProperty(
+    "--primary-light",
+    `color-mix(in srgb, ${accent} 76%, #fff)`,
+  );
+  root.style.setProperty(
+    "--primary-soft",
+    `color-mix(in srgb, ${accent} 18%, #fff)`,
+  );
+  root.style.setProperty(
+    "--primary-faint",
+    `color-mix(in srgb, ${accent} 8%, #fff)`,
+  );
+  root.style.setProperty(
+    "--primary-border",
+    `color-mix(in srgb, ${accent} 34%, #fff)`,
+  );
+  root.style.setProperty(
+    "--primary-gradient",
+    `linear-gradient(135deg, color-mix(in srgb, ${accent} 72%, #fff) 0%, color-mix(in srgb, ${accent} 88%, #000) 100%)`,
+  );
+  root.style.setProperty("--lyric-highlight-color", lyricHighlight);
+
+  document
+    .querySelectorAll(
+      ".aplayer-played, .aplayer-thumb, .aplayer-volume, .aplayer-list-cur",
+    )
+    .forEach((element) => {
+      element.style.background = accent;
+    });
+  document.querySelectorAll(".aplayer-pic").forEach((element) => {
+    if (!element.style.backgroundImage || element.style.backgroundImage === "none") {
+      element.style.backgroundColor = accent;
+    }
+  });
+}
+
+function syncAppearanceControls(appearance = webSettings) {
+  const themeInput = document.getElementById("setting-theme-mode");
+  const accentInput = document.getElementById("setting-accent-color");
+  const lyricColorInput = document.getElementById(
+    "setting-lyric-highlight-color",
+  );
+  const accentValue = document.getElementById("setting-accent-color-value");
+  const lyricColorValue = document.getElementById(
+    "setting-lyric-highlight-color-value",
+  );
+  const themeMode = normalizeThemeMode(appearance.themeMode);
+  const accent = normalizeWebColor(
+    appearance.accentColor,
+    DEFAULT_ACCENT_COLOR,
+  );
+  const lyricHighlight = normalizeWebColor(
+    appearance.lyricHighlightColor,
+    DEFAULT_LYRIC_HIGHLIGHT_COLOR,
+  );
+
+  if (themeInput) themeInput.value = themeMode;
+  if (accentInput) accentInput.value = accent;
+  if (lyricColorInput) lyricColorInput.value = lyricHighlight;
+  if (accentValue) accentValue.textContent = accent;
+  if (lyricColorValue) lyricColorValue.textContent = lyricHighlight;
+  document.querySelectorAll("[data-accent-preset]").forEach((button) => {
+    const selected =
+      normalizeWebColor(button.dataset.accentPreset, "") === accent;
+    button.classList.toggle("is-selected", selected);
+    button.setAttribute("aria-pressed", String(selected));
+  });
+}
+
+function appearanceSnapshot(settings = webSettings) {
+  return {
+    themeMode: normalizeThemeMode(settings.themeMode),
+    accentColor: normalizeWebColor(
+      settings.accentColor,
+      DEFAULT_ACCENT_COLOR,
+    ),
+    lyricHighlightColor: normalizeWebColor(
+      settings.lyricHighlightColor,
+      DEFAULT_LYRIC_HIGHLIGHT_COLOR,
+    ),
+  };
+}
+
+function beginAppearancePreview(settings = webSettings) {
+  appearancePreviewSettings = appearanceSnapshot(settings);
+  applyThemeAppearance(appearancePreviewSettings);
+  syncAppearanceControls(appearancePreviewSettings);
+}
+
+function updateAppearancePreview(patch) {
+  appearancePreviewSettings = appearanceSnapshot({
+    ...(appearancePreviewSettings || webSettings),
+    ...patch,
+  });
+  applyThemeAppearance(appearancePreviewSettings);
+  syncAppearanceControls(appearancePreviewSettings);
+}
+
+function endAppearancePreview() {
+  appearancePreviewSettings = null;
+  applyThemeAppearance(webSettings);
+  syncAppearanceControls(webSettings);
+}
+
+function bindAppearanceSettingEvents() {
+  const themeInput = document.getElementById("setting-theme-mode");
+  const accentInput = document.getElementById("setting-accent-color");
+  const lyricColorInput = document.getElementById(
+    "setting-lyric-highlight-color",
+  );
+
+  if (themeInput && themeInput.dataset.bound !== "1") {
+    themeInput.dataset.bound = "1";
+    themeInput.addEventListener("change", () => {
+      updateAppearancePreview({
+        themeMode: normalizeThemeMode(themeInput.value),
+      });
+    });
+  }
+  if (accentInput && accentInput.dataset.bound !== "1") {
+    accentInput.dataset.bound = "1";
+    accentInput.addEventListener("input", () => {
+      updateAppearancePreview({
+        accentColor: normalizeWebColor(
+          accentInput.value,
+          DEFAULT_ACCENT_COLOR,
+        ),
+      });
+    });
+  }
+  if (lyricColorInput && lyricColorInput.dataset.bound !== "1") {
+    lyricColorInput.dataset.bound = "1";
+    lyricColorInput.addEventListener("input", () => {
+      updateAppearancePreview({
+        lyricHighlightColor: normalizeWebColor(
+          lyricColorInput.value,
+          DEFAULT_LYRIC_HIGHLIGHT_COLOR,
+        ),
+      });
+    });
+  }
+  document.querySelectorAll("[data-accent-preset]").forEach((button) => {
+    if (button.dataset.bound === "1") return;
+    button.dataset.bound = "1";
+    button.addEventListener("click", () => {
+      const accent = normalizeWebColor(
+        button.dataset.accentPreset,
+        DEFAULT_ACCENT_COLOR,
+      );
+      if (accentInput) accentInput.value = accent;
+      updateAppearancePreview({ accentColor: accent });
+    });
+  });
+  if (!document.documentElement.dataset.systemThemeBound && SYSTEM_THEME_QUERY) {
+    document.documentElement.dataset.systemThemeBound = "1";
+    const handleSystemThemeChange = () => {
+      const appearance = appearancePreviewSettings || webSettings;
+      if (normalizeThemeMode(appearance.themeMode) === "system") {
+        applyThemeAppearance(appearance);
+      }
+    };
+    if (typeof SYSTEM_THEME_QUERY.addEventListener === "function") {
+      SYSTEM_THEME_QUERY.addEventListener("change", handleSystemThemeChange);
+    } else if (typeof SYSTEM_THEME_QUERY.addListener === "function") {
+      SYSTEM_THEME_QUERY.addListener(handleSystemThemeChange);
+    }
+  }
+}
+
 function lyricFontCSSValue(family) {
   return (
     LYRIC_FONT_FAMILIES[normalizeLyricFontFamily(family)] ||
@@ -598,6 +1320,7 @@ function applyLyricAppearance() {
   const size = normalizeLyricFontSize(webSettings.lyricFontSize);
   document.documentElement.style.setProperty("--lyric-font-family", family);
   document.documentElement.style.setProperty("--lyric-font-size", `${size}px`);
+  applyThemeAppearance();
 }
 
 function updateLyricFontPreview(family, size) {
@@ -748,15 +1471,39 @@ function readPlaybackShortcutSettingsFromForm() {
   return settings;
 }
 
+function readAudioQualityDefaultsFromForm() {
+  const defaults = {};
+  document
+    .querySelectorAll(
+      'input[type="radio"][data-audio-quality-source]:checked:not(:disabled)',
+    )
+    .forEach((input) => {
+      const source = String(input.dataset.audioQualitySource || "")
+        .trim()
+        .toLowerCase();
+      const quality = canonicalAudioQuality(input.value);
+      if (source && quality) defaults[source] = quality;
+    });
+  return defaults;
+}
+
 function applyWebSettings(settings) {
   const wasAutoSwitchInvalidSourcesEnabled =
     isAutoSwitchInvalidSourcesEnabled();
+  applyAudioQualityRuntimeOptions(settings);
   webSettings = normalizeWebSettings(settings);
+  appearancePreviewSettings = null;
   persistWebSettingsCache();
 
   const embedToggle = document.getElementById("setting-embed-download");
   if (embedToggle) {
     embedToggle.checked = webSettings.embedDownload;
+  }
+  const webdavDirectOnlyToggle = document.getElementById(
+    "setting-webdav-direct-only",
+  );
+  if (webdavDirectOnlyToggle) {
+    webdavDirectOnlyToggle.checked = webSettings.webdavDirectOnly;
   }
   const downloadLyricsToggle = document.getElementById(
     "setting-download-lyrics-to-local",
@@ -764,6 +1511,9 @@ function applyWebSettings(settings) {
   if (downloadLyricsToggle) {
     downloadLyricsToggle.checked = webSettings.downloadLyricsToLocal;
   }
+  webSettings.audioQualityDefaults = populateAudioQualityDefaults(
+    webSettings.audioQualityDefaults,
+  );
 
   const webdavEnabledToggle = document.getElementById(
     "setting-webdav-enabled",
@@ -791,6 +1541,7 @@ function applyWebSettings(settings) {
   if (webdavDirInput) {
     webdavDirInput.value = webSettings.webdavDir;
   }
+  syncDownloadTargetHint();
   const sodaSignerUrlInput = document.getElementById("setting-soda-signer-url");
   if (sodaSignerUrlInput) {
     sodaSignerUrlInput.value = webSettings.sodaSignerUrl;
@@ -843,8 +1594,26 @@ function applyWebSettings(settings) {
   if (floatingLyricsToggle) {
     floatingLyricsToggle.checked = !webSettings.disableFloatingLyrics;
   }
+  const bluetoothLyricToggle = document.getElementById(
+    "setting-bluetooth-lyric",
+  );
+  if (bluetoothLyricToggle) {
+    bluetoothLyricToggle.checked = !!webSettings.bluetoothLyric;
+  }
+  window.musicDlBluetoothLyricEnabled = !!webSettings.bluetoothLyric;
+  lastBluetoothLyricLine = "";
+  syncMediaSession();
+  const normalizeVolumeToggle = document.getElementById(
+    "setting-normalize-playback-volume",
+  );
+  if (normalizeVolumeToggle) {
+    normalizeVolumeToggle.checked = !!webSettings.normalizePlaybackVolume;
+  }
   bindLyricFontSettingEvents();
   syncLyricAppearanceControls();
+  bindAppearanceSettingEvents();
+  syncAppearanceControls();
+  applyThemeAppearance();
   bindPlaybackShortcutSettingEvents();
   syncPlaybackShortcutControls();
 
@@ -933,8 +1702,16 @@ function applyWebSettings(settings) {
     vgExportVideoToggle.checked = webSettings.vgExportVideo;
   }
 
+  if (settings && typeof settings === "object" && settings.lanControl) {
+    lanControlRuntime = settings.lanControl;
+  }
+  syncDesktopAndLanSettingsUI();
+
   applyVideoGenFeatureVisibility();
   syncFloatingLyricsSetting();
+  if (typeof syncPlaybackVolumeNormalizer === "function") {
+    syncPlaybackVolumeNormalizer();
+  }
   refreshDownloadLinks();
   if (webSettings.autoSwitchInvalidSources) {
     if (!wasAutoSwitchInvalidSourcesEnabled) {
@@ -944,6 +1721,148 @@ function applyWebSettings(settings) {
   } else {
     clearAutoSwitchInvalidTimer();
   }
+}
+
+function isLoopbackPageHost() {
+  const host = String(window.location.hostname || "").toLowerCase();
+  return host === "127.0.0.1" || host === "localhost" || host === "::1" || host === "[::1]";
+}
+
+function copyLanUrlText(url) {
+  if (!url) return;
+  if (navigator.clipboard?.writeText) {
+    navigator.clipboard.writeText(url).then(
+      () => showToast("已复制地址", url, "success", 3000),
+      () => showToast("请手动复制", url, "info", 4000),
+    );
+    return;
+  }
+  const input = document.createElement("input");
+  input.value = url;
+  document.body.appendChild(input);
+  input.select();
+  try {
+    document.execCommand("copy");
+    showToast("已复制地址", url, "success", 3000);
+  } catch (_) {
+    showToast("请手动复制", url, "info", 4000);
+  } finally {
+    input.remove();
+  }
+}
+
+function renderLanControlBanner() {
+  const existing = document.getElementById("lan-remote-quick-banner");
+  const shouldShow =
+    Boolean(lanControlRuntime?.desktopMode) &&
+    Boolean(lanControlRuntime?.enabled) &&
+    !isLoopbackPageHost() &&
+    !sessionStorage.getItem("musicdl:lanBannerDismissed");
+
+  if (!shouldShow) {
+    existing?.remove();
+    return;
+  }
+  if (existing) return;
+
+  const banner = document.createElement("div");
+  banner.id = "lan-remote-quick-banner";
+  banner.className = "lan-remote-quick-banner";
+  banner.innerHTML =
+    '<span class="lan-remote-banner-text"><i class="fa-solid fa-tower-broadcast"></i> 正在通过局域网访问，切换到遥控器可直接控制宿主播放器</span>' +
+    `<a class="lan-remote-banner-btn" href="${API_ROOT}/remote"><i class="fa-solid fa-gamepad"></i> 打开遥控器</a>` +
+    '<button type="button" class="lan-remote-banner-close" aria-label="关闭提示"><i class="fa-solid fa-xmark"></i></button>';
+  banner.querySelector(".lan-remote-banner-close")?.addEventListener("click", () => {
+    sessionStorage.setItem("musicdl:lanBannerDismissed", "1");
+    banner.remove();
+  });
+  document.body.prepend(banner);
+}
+
+function syncDesktopAndLanSettingsUI() {
+  const section = document.getElementById("desktop-lan-settings-section");
+  const winGroup = document.getElementById("windows-desktop-settings-group");
+  const closeToTrayToggle = document.getElementById("setting-close-to-tray");
+  const autoStartToggle = document.getElementById("setting-auto-start");
+  const startMinimizedToggle = document.getElementById("setting-start-minimized");
+  const lanToggle = document.getElementById("setting-lan-control-enabled");
+  const urlsBox = document.getElementById("setting-lan-control-urls");
+
+  if (closeToTrayToggle) closeToTrayToggle.checked = !!webSettings.closeToTray;
+  if (autoStartToggle) autoStartToggle.checked = !!webSettings.autoStart;
+  if (startMinimizedToggle) startMinimizedToggle.checked = !!webSettings.startMinimized;
+  if (lanToggle) lanToggle.checked = !!webSettings.lanControlEnabled;
+
+  if (typeof window.musicDlDesktopSettings === "function") {
+    try {
+      window.musicDlDesktopSettings({
+        closeToTray: !!webSettings.closeToTray,
+        autoStart: !!webSettings.autoStart,
+        startMinimized: !!webSettings.startMinimized,
+        lanControlEnabled: !!webSettings.lanControlEnabled,
+      });
+    } catch (_) {}
+  }
+
+  const info = lanControlRuntime;
+  if (section) {
+    section.style.display = info?.desktopMode ? "block" : "none";
+  }
+  if (winGroup) {
+    winGroup.style.display =
+      info?.desktopMode && info?.platform === "windows" ? "block" : "none";
+  }
+  if (urlsBox) {
+    urlsBox.replaceChildren();
+    if (info?.desktopMode && webSettings.lanControlEnabled) {
+      urlsBox.style.display = "flex";
+      const remoteUrls = Array.isArray(info.remoteUrls) ? info.remoteUrls : [];
+      const webUrls = Array.isArray(info.webUrls) ? info.webUrls : [];
+      if (info.lastError) {
+        const errEl = document.createElement("p");
+        errEl.className = "lan-url-note is-error";
+        errEl.textContent = info.lastError;
+        urlsBox.appendChild(errEl);
+      }
+      if (remoteUrls.length) {
+        remoteUrls.forEach((url, idx) => {
+          const row = document.createElement("div");
+          row.className = "lan-url-row";
+          const meta = document.createElement("div");
+          meta.className = "lan-url-meta";
+          const label = document.createElement("span");
+          label.className = "lan-url-label";
+          label.textContent = idx === 0 ? "遥控控制地址（推荐手机打开）" : `备用遥控地址 #${idx + 1}`;
+          const code = document.createElement("code");
+          code.className = "lan-url-code";
+          code.textContent = url;
+          meta.append(label, code);
+
+          const copyBtn = document.createElement("button");
+          copyBtn.type = "button";
+          copyBtn.className = "btn-pill lan-url-copy";
+          copyBtn.innerHTML = '<i class="fa-regular fa-copy"></i> 复制';
+          copyBtn.addEventListener("click", () => copyLanUrlText(url));
+          row.append(meta, copyBtn);
+          urlsBox.appendChild(row);
+        });
+        if (webUrls[0]) {
+          const hint = document.createElement("p");
+          hint.className = "lan-url-note";
+          hint.textContent = `完整网页端：${webUrls[0]}（同局域网设备仅可浏览与遥控播放，无法修改本机 Cookie 与系统设置）`;
+          urlsBox.appendChild(hint);
+        }
+      } else {
+        const emptyEl = document.createElement("p");
+        emptyEl.className = "lan-url-note";
+        emptyEl.textContent = `未检测到局域网 IPv4 地址，请确认设备已连接 Wi-Fi 或有线局域网（端口 ${info.port || "37777"}）。`;
+        urlsBox.appendChild(emptyEl);
+      }
+    } else {
+      urlsBox.style.display = "none";
+    }
+  }
+  renderLanControlBanner();
 }
 
 async function fetchWebSettings() {
@@ -969,6 +1888,16 @@ function redirectToConfigAuth(setupRequired = false) {
 function handleConfigAuthResponse(response, payload = null) {
   if (response.status !== 401) return false;
   redirectToConfigAuth(!!(payload && payload.setupRequired));
+  return true;
+}
+
+function handleLocalDownloadAuthResponse(response, payload = null) {
+  if (!response || response.status !== 401) return false;
+  const setupRequired = !!(payload && payload.setupRequired);
+  const next = encodeURIComponent(
+    window.location.pathname + window.location.search + window.location.hash,
+  );
+  window.location.href = `${API_ROOT}/${setupRequired ? "setup" : "login"}?next=${next}`;
   return true;
 }
 
@@ -1250,6 +2179,9 @@ async function requestLocalDownload(url) {
     },
   });
   const data = await response.json().catch(() => null);
+  if (handleLocalDownloadAuthResponse(response, data)) {
+    throw new Error((data && data.error) || "请先登录后再保存到本地目录");
+  }
   if (!response.ok || !data || data.error) {
     throw new Error((data && data.error) || "保存失败");
   }
@@ -1448,8 +2380,24 @@ function isAppRoute(pathname) {
   return pathname === API_ROOT || pathname.startsWith(`${API_ROOT}/`);
 }
 
+let activeSearchType = null;
+
+function saveSelectedSources(type, root = document) {
+  if (!type || !window.SourceSelection) return;
+  try {
+    window.SourceSelection.save(type, root.querySelectorAll(".source-checkbox"), window.localStorage);
+  } catch (error) {
+    showToast("搜索源记忆失败", "浏览器本地存储不可用，刷新页面后选择可能不会保留。", "error");
+  }
+}
+
 function bindSourceSelectorButtons(root = document) {
   const checkboxes = root.querySelectorAll(".source-checkbox");
+  checkboxes.forEach((checkbox) => {
+    if (checkbox.dataset.sourceMemoryBound === "1") return;
+    checkbox.dataset.sourceMemoryBound = "1";
+    checkbox.addEventListener("change", () => saveSelectedSources(activeSearchType, root));
+  });
 
   const btnAll = document.getElementById("btn-all");
   if (btnAll) {
@@ -1457,6 +2405,7 @@ function bindSourceSelectorButtons(root = document) {
       checkboxes.forEach((cb) => {
         if (!cb.disabled) cb.checked = true;
       });
+      saveSelectedSources(activeSearchType, root);
     };
   }
 
@@ -1466,6 +2415,7 @@ function bindSourceSelectorButtons(root = document) {
       checkboxes.forEach((cb) => {
         if (!cb.disabled) cb.checked = false;
       });
+      saveSelectedSources(activeSearchType, root);
     };
   }
 }
@@ -1520,7 +2470,75 @@ function initSourceSelectorCollapse(root = document) {
   applySourceSelectorCollapsed(selector, collapsed);
 }
 
+let searchShortcutBound = false;
+function ensureSearchFocusShortcut() {
+  if (searchShortcutBound) return;
+  searchShortcutBound = true;
+  document.addEventListener("keydown", (event) => {
+    if (
+      event.key !== "/" ||
+      event.ctrlKey ||
+      event.metaKey ||
+      event.altKey ||
+      isEditableElement(event.target)
+    ) {
+      return;
+    }
+    const openModal = document.querySelector(
+      '.modal-overlay.is-open, .modal-overlay[style*="display: flex"], .modal-overlay[style*="display:flex"], #vg-modal.active',
+    );
+    if (openModal) return;
+    const input = document.getElementById("search-keyword");
+    if (!input) return;
+    event.preventDefault();
+    input.focus();
+    input.select();
+  });
+}
+
+function spawnBrandNotes(anchor) {
+  if (window.matchMedia && window.matchMedia("(prefers-reduced-motion: reduce)").matches) {
+    return;
+  }
+  const rect = anchor.getBoundingClientRect();
+  const glyphs = ["♪", "♫", "♬"];
+  const offsets = [
+    { x: -24, dx: "-18px", dy: "-38px", rot: "-18deg" },
+    { x: 0, dx: "4px", dy: "-46px", rot: "10deg" },
+    { x: 24, dx: "22px", dy: "-34px", rot: "20deg" },
+  ];
+  offsets.forEach((cfg, idx) => {
+    const el = document.createElement("span");
+    el.className = "brand-floating-note";
+    el.textContent = glyphs[idx % glyphs.length];
+    el.style.left = `${rect.left + rect.width / 2 + cfg.x}px`;
+    el.style.top = `${rect.top + 6}px`;
+    el.style.setProperty("--note-dx", cfg.dx);
+    el.style.setProperty("--note-dy", cfg.dy);
+    el.style.setProperty("--note-rot", cfg.rot);
+    document.body.appendChild(el);
+    window.setTimeout(() => el.remove(), 820);
+  });
+}
+
+function bindBrandTitleInteraction(root = document) {
+  const scope = root && typeof root.querySelectorAll === "function" ? root : document;
+  scope.querySelectorAll(".brand-title-link").forEach((link) => {
+    if (link.dataset.brandBound === "1") return;
+    link.dataset.brandBound = "1";
+    link.addEventListener("click", () => {
+      link.classList.remove("is-bouncing");
+      void link.offsetWidth;
+      link.classList.add("is-bouncing");
+      spawnBrandNotes(link);
+      window.setTimeout(() => link.classList.remove("is-bouncing"), 560);
+    });
+  });
+}
+
 function bindSearchForm(root = document) {
+  bindBrandTitleInteraction(root);
+  ensureSearchFocusShortcut();
   const searchForm = root.querySelector("#search-form");
   if (!searchForm) return;
 
@@ -1630,7 +2648,10 @@ function ensureSongActionFold(card) {
   }
 
   Array.from(actions.children).forEach((action) => {
-    if (action.classList.contains("btn-dl")) {
+    if (
+      action.classList.contains("btn-dl") &&
+      !action.classList.contains("btn-primary-download")
+    ) {
       moreActions.appendChild(action);
     }
   });
@@ -1973,8 +2994,162 @@ function syncRightToolbar(nextDoc, currentContainer) {
   } else if (currentContainer) {
     currentContainer.before(nextToolbar.cloneNode(true));
   }
+  initializeRightToolbar();
   bindAuthFloat();
   refreshAuthFloat();
+}
+
+const RIGHT_TOOLBAR_STORAGE_KEY = "musicdl:rightToolbar";
+const rightToolbarMobileMedia = window.matchMedia("(max-width: 768px)");
+
+function readRightToolbarPreference() {
+  try {
+    const saved = JSON.parse(
+      localStorage.getItem(RIGHT_TOOLBAR_STORAGE_KEY) || "null",
+    );
+    return saved && typeof saved === "object" ? saved : {};
+  } catch (_) {
+    return {};
+  }
+}
+
+function persistRightToolbarPreference(toolbar, patch = {}) {
+  const previous = readRightToolbarPreference();
+  const next = {
+    ...previous,
+    collapsed: toolbar.classList.contains("is-collapsed"),
+    top: Number.parseFloat(toolbar.style.getPropertyValue("--rt-mobile-top")) || null,
+    ...patch,
+  };
+  try {
+    localStorage.setItem(RIGHT_TOOLBAR_STORAGE_KEY, JSON.stringify(next));
+  } catch (_) {}
+}
+
+function setRightToolbarCollapsed(toolbar, collapsed) {
+  if (!toolbar) return;
+  toolbar.classList.toggle("is-collapsed", Boolean(collapsed));
+  const toggle = toolbar.querySelector(".right-toolbar-toggle");
+  if (!toggle) return;
+  toggle.setAttribute("aria-expanded", String(!collapsed));
+  const label = collapsed
+    ? "展开侧边工具栏（可拖动调整位置）"
+    : "折叠侧边工具栏（可拖动调整位置）";
+  toggle.title = label;
+  toggle.setAttribute("aria-label", label);
+  const icon = toggle.querySelector("i");
+  if (icon) {
+    icon.classList.toggle("fa-chevron-left", Boolean(collapsed));
+    icon.classList.toggle("fa-chevron-right", !collapsed);
+  }
+}
+
+function clampRightToolbarTop(value) {
+  const min = 84;
+  const max = Math.max(min, window.innerHeight - 84);
+  return Math.min(max, Math.max(min, Number(value) || window.innerHeight / 2));
+}
+
+function initializeRightToolbar() {
+  const toolbar = document.querySelector(".right-toolbar");
+  const toggle = toolbar?.querySelector(".right-toolbar-toggle");
+  if (!toolbar || !toggle) return;
+
+  const saved = readRightToolbarPreference();
+  if (Number.isFinite(Number(saved.top))) {
+    toolbar.style.setProperty(
+      "--rt-mobile-top",
+      String(clampRightToolbarTop(saved.top)) + "px",
+    );
+  }
+  const collapsed = rightToolbarMobileMedia.matches
+    ? typeof saved.collapsed === "boolean"
+      ? saved.collapsed
+      : true
+    : false;
+  setRightToolbarCollapsed(toolbar, collapsed);
+  if (toggle.dataset.toolbarBound === "1") return;
+  toggle.dataset.toolbarBound = "1";
+
+  let drag = null;
+  let suppressToggleClickUntil = 0;
+  toggle.addEventListener("pointerdown", (event) => {
+    if (event.button !== 0) return;
+    const rect = toolbar.getBoundingClientRect();
+    drag = {
+      pointerId: event.pointerId,
+      startY: event.clientY,
+      startedTop: rect.top + rect.height / 2,
+      moved: false,
+    };
+    toggle.setPointerCapture?.(event.pointerId);
+    event.stopPropagation();
+  });
+
+  toggle.addEventListener("pointermove", (event) => {
+    if (!drag || event.pointerId !== drag.pointerId) return;
+    const delta = event.clientY - drag.startY;
+    if (!drag.moved && Math.abs(delta) < 5) return;
+    drag.moved = true;
+    event.preventDefault();
+    toolbar.classList.add("is-dragging");
+    toolbar.style.setProperty(
+      "--rt-mobile-top",
+      String(clampRightToolbarTop(drag.startedTop + delta)) + "px",
+    );
+  });
+
+  const finishDrag = (event, cancelled = false) => {
+    if (!drag || event.pointerId !== drag.pointerId) return;
+    const wasMoved = drag.moved;
+    drag = null;
+    toolbar.classList.remove("is-dragging");
+    if (toggle.hasPointerCapture?.(event.pointerId)) {
+      toggle.releasePointerCapture(event.pointerId);
+    }
+    if (!cancelled && wasMoved) {
+      // Do not change layout during pointerup. On touch devices the browser can
+      // retarget the compatibility click after the toolbar recenters, which
+      // makes a collapse gesture activate whichever page button moves under it.
+      suppressToggleClickUntil = performance.now() + 500;
+    }
+    persistRightToolbarPreference(toolbar);
+  };
+
+  toggle.addEventListener("pointerup", (event) => finishDrag(event));
+  toggle.addEventListener("pointercancel", (event) =>
+    finishDrag(event, true),
+  );
+  toggle.addEventListener("click", (event) => {
+    event.preventDefault();
+    event.stopPropagation();
+    if (performance.now() < suppressToggleClickUntil) return;
+    setRightToolbarCollapsed(
+      toolbar,
+      !toolbar.classList.contains("is-collapsed"),
+    );
+    persistRightToolbarPreference(toolbar);
+  });
+}
+
+const handleRightToolbarViewportChange = () => {
+  const toolbar = document.querySelector(".right-toolbar");
+  if (!toolbar) return;
+  if (!rightToolbarMobileMedia.matches) {
+    setRightToolbarCollapsed(toolbar, false);
+    return;
+  }
+  const saved = readRightToolbarPreference();
+  setRightToolbarCollapsed(toolbar, saved.collapsed !== false);
+};
+
+if (typeof rightToolbarMobileMedia.addEventListener === "function") {
+  rightToolbarMobileMedia.addEventListener(
+    "change",
+    handleRightToolbarViewportChange,
+  );
+} else {
+  rightToolbarMobileMedia.addListener(handleRightToolbarViewportChange);
 }
 
 // 结果区顶部至少要有这么多像素可见，才认为用户已经能看到搜索结果。
@@ -2011,6 +3186,29 @@ function navigateBack() {
   void navigateTo(API_ROOT + "/");
 }
 
+let navProgressTimer = null;
+function startNavProgress() {
+  const bar = document.getElementById("nav-progress-bar");
+  if (!bar) return;
+  if (navProgressTimer) {
+    clearTimeout(navProgressTimer);
+    navProgressTimer = null;
+  }
+  bar.classList.remove("is-done");
+  void bar.offsetWidth;
+  bar.classList.add("is-active");
+}
+function finishNavProgress() {
+  const bar = document.getElementById("nav-progress-bar");
+  if (!bar) return;
+  bar.classList.remove("is-active");
+  bar.classList.add("is-done");
+  navProgressTimer = setTimeout(() => {
+    bar.classList.remove("is-done");
+    navProgressTimer = null;
+  }, 360);
+}
+
 async function navigateTo(url, options = {}) {
   let targetURL;
   try {
@@ -2033,6 +3231,7 @@ async function navigateTo(url, options = {}) {
 
   const controller = new AbortController();
   navigationAbortController = controller;
+  startNavProgress();
 
   try {
     const response = await fetch(targetURL.toString(), {
@@ -2108,6 +3307,7 @@ async function navigateTo(url, options = {}) {
   } finally {
     if (navigationAbortController === controller) {
       navigationAbortController = null;
+      finishNavProgress();
     }
   }
 }
@@ -2860,6 +4060,7 @@ document.addEventListener("DOMContentLoaded", function () {
   initializeTVMode();
   loadWebSettingsFromCache();
   applyWebSettings(webSettings);
+  initializeRightToolbar();
   bindSettingsTabs();
   bindAuthFloat();
   refreshAuthFloat();
@@ -2921,7 +4122,7 @@ document.addEventListener("DOMContentLoaded", function () {
     document.addEventListener('click', async function(event) {
         const link = event.target.closest('.btn-download');
         if (!link) return;
-        if (!webSettings.downloadToLocal) return;
+        // 直传模式（仅上传 WebDAV 不落本地）由后端队列分支处理，前端统一入队。
         event.preventDefault();
         await handleDownloadClick(link);
     });
@@ -2934,36 +4135,77 @@ document.addEventListener("DOMContentLoaded", function () {
 
 function toggleSearchType(type) {
   const checkboxes = document.querySelectorAll(".source-checkbox");
+  const initialSelection = activeSearchType === null;
+  const sourceSelector = document.getElementById("source-selector");
+  const explicitSelection =
+    sourceSelector?.dataset.selectedSourcesExplicit === "true";
+  const currentSelection = Array.from(checkboxes)
+    .filter((checkbox) => checkbox.checked)
+    .map((checkbox) => checkbox.value);
+  if (activeSearchType && activeSearchType !== type) saveSelectedSources(activeSearchType);
+
   const searchInput = document.getElementById("search-keyword");
   const placeholders = {
     song: "搜索歌曲、歌手，或直接粘贴分享链接",
     playlist: "搜索歌单、创建者，或直接粘贴歌单链接",
     album: "搜索专辑、歌手，或直接粘贴专辑链接",
   };
+  if (searchInput && placeholders[type]) searchInput.placeholder = placeholders[type];
 
-  if (searchInput && placeholders[type]) {
-    searchInput.placeholder = placeholders[type];
+  let restoredSelection = currentSelection;
+  if (window.SourceSelection) {
+    try {
+      restoredSelection = window.SourceSelection.restore(
+        type,
+        checkboxes,
+        window.localStorage,
+        initialSelection,
+        initialSelection && explicitSelection,
+      );
+    } catch (error) {
+      console.warn("Failed to restore search source selection:", error);
+    }
   }
+  activeSearchType = type;
 
-  checkboxes.forEach((cb) => {
-    let isSupported = true;
-    if (type === "playlist") {
-      isSupported = cb.dataset.playlistSupported === "true";
-    } else if (type === "album") {
-      isSupported = cb.dataset.albumSupported === "true";
-    }
-
-    if (type === "playlist" || type === "album") {
-      if (!isSupported) {
-        cb.disabled = true;
-        cb.checked = false;
-      } else {
-        cb.disabled = false;
+  // A bare /search URL has no sources for the server to use. If localStorage
+  // has a different selection, reload once with explicit sources so the result
+  // list and the restored checkboxes describe the same search.
+  if (
+    initialSelection &&
+    !explicitSelection &&
+    searchInput &&
+    String(urlPathWithoutTrailingSlash(window.location.pathname)) ===
+      `${urlPathWithoutTrailingSlash(API_ROOT)}/search` &&
+    new URL(window.location.href).searchParams.get("q")
+  ) {
+    let stored = null;
+    try {
+      stored = window.localStorage.getItem(window.SourceSelection.key(type));
+    } catch (_) {}
+    if (stored !== null && !sameSourceSelection(currentSelection, restoredSelection)) {
+      const url = new URL(window.location.href);
+      url.searchParams.delete("sources");
+      url.searchParams.set("sources_present", "1");
+      for (const source of restoredSelection) {
+        url.searchParams.append("sources", source);
       }
-    } else {
-      cb.disabled = false;
+      window.location.replace(url.toString());
     }
-  });
+  }
+}
+
+function sameSourceSelection(left, right) {
+  if (!Array.isArray(left) || !Array.isArray(right) || left.length !== right.length) {
+    return false;
+  }
+  const leftSorted = [...left].sort();
+  const rightSorted = [...right].sort();
+  return leftSorted.every((value, index) => value === rightSorted[index]);
+}
+
+function urlPathWithoutTrailingSlash(value) {
+  return String(value || "").replace(/\/+$/, "");
 }
 
 function goToRecommend() {
@@ -3398,11 +4640,17 @@ function localMusicSongFromTrack(track) {
   };
 }
 
-function renderLocalMusicPageCard(track) {
+function renderLocalMusicPageCardBase(track, options = {}) {
   const song = localMusicSongFromTrack(track);
   const extraJSON = serializeSongExtra(song.extra);
   const album = song.album || "";
   const cover = song.cover || "";
+  const revealButton = options.showReveal
+    ? `<button type="button" class="btn-circle btn-dl btn-reveal-local" title="打开文件目录"
+                        aria-label="打开文件目录：${escapeHTML(song.name)}" onclick="revealLocalMusicFileFromButton(this)">
+                    <i class="fa-solid fa-folder-open"></i>
+                </button>`
+    : "";
   const coverHTML = cover
     ? `<img src="${escapeHTML(cover)}" alt="${escapeHTML(song.name)}" loading="lazy" onerror="this.src='https://via.placeholder.com/150?text=Music'">`
     : `<div style="width:100%;height:100%;display:flex;align-items:center;justify-content:center;color:#ccc;font-size:24px;">♪</div><img src="https://via.placeholder.com/150?text=Music" style="display:none;">`;
@@ -3446,6 +4694,7 @@ function renderLocalMusicPageCard(track) {
                 <button type="button" class="btn-circle btn-play" title="播放" onclick="playAllAndJumpTo(this)">
                     <i class="fa-solid fa-play"></i>
                 </button>
+                ${revealButton}
                 <button type="button" class="btn-circle btn-fav" title="收藏到自制歌单" onclick="openAddToCollectionModal(this)">
                     <i class="fa-regular fa-heart"></i>
                 </button>
@@ -3467,6 +4716,10 @@ function renderLocalMusicPageCard(track) {
             </div>
         </li>
     `;
+}
+
+function renderLocalMusicPageCard(track) {
+  return renderLocalMusicPageCardBase(track, {showReveal: true});
 }
 
 function ensureLocalMusicPaginationBar() {
@@ -3720,7 +4973,7 @@ function showDuplicateModal(groups, loading, pagination = {}) {
               url: buildStreamURL(s.id, "local", s.name, s.artist, "", "", ""),
               cover: "",
               lrc: "",
-              theme: "#10b981",
+              theme: webSettings.accentColor,
               custom_id: s.id,
               source: "local",
               duration: s.duration || 0,
@@ -3909,7 +5162,9 @@ async function inspectSong(card, controller = null) {
           sizeTag.title =
             source === "apple"
               ? "未配置 wrapper，Apple Music 仅提供 30 秒试听"
-              : "Spotify 仅提供试听片段";
+              : source === "spotify"
+                ? "Spotify 仅提供试听片段"
+                : "当前音源仅提供试听片段";
         } else {
           sizeTag.removeAttribute("title");
         }
@@ -5175,8 +6430,11 @@ async function enqueueDownloadURLs(urls) {
     headers: { "Content-Type": "application/json", "X-Requested-With": "XMLHttpRequest" },
     body: JSON.stringify({ request_id: createDownloadRequestID(), songs }),
   });
-  const data = await response.json();
-  if (!response.ok || data.error) throw new Error(data.error || "加入队列失败");
+  const data = await response.json().catch(() => null);
+  if (handleLocalDownloadAuthResponse(response, data)) {
+    throw new Error((data && data.error) || "请先登录后再下载到本地目录");
+  }
+  if (!response.ok || !data || data.error) throw new Error((data && data.error) || "加入队列失败");
   void loadDownloadQueue();
   return data;
 }
@@ -5217,8 +6475,25 @@ async function loadDownloadQueue(page = downloadQueuePage) {
       downloadQueueRenderKey = renderKey;
       const labels = {waiting:"等待下载", downloading:"正在下载", success:"下载成功", skipped:"已下载，跳过", failed:"下载失败", canceled:"已取消"};
       list.innerHTML = (data.tasks || []).map(task => {
+        // 本地文件已保存仍可能伴随 WebDAV 或元数据失败，不能显示无条件成功。
+        const hasWarning = task.Status === "success" && !!String(task.Warning || "").trim();
+        const statusClass = hasWarning ? "warning" : task.Status;
+        const statusLabel = hasWarning ? "下载完成，有警告" : labels[task.Status] || "未知状态";
         const action = task.Status === "waiting" ? `<button type="button" class="btn-pill queue-secondary-action" onclick="downloadQueueAction(${task.ID},'cancel')">取消</button>` : ["failed","canceled"].includes(task.Status) ? `<button type="button" class="btn-pill queue-secondary-action" onclick="downloadQueueAction(${task.ID},'retry')">重试</button>` : "";
-        return `<article class="queue-task"><div class="queue-task-main"><strong>${escapeHtml(task.Name || "未知歌曲")}</strong><span>${escapeHtml(task.Artist || "未知歌手")} · ${escapeHtml(task.Source)}</span><small>${escapeHtml(task.Error || task.Warning || task.Path || task.Directory || "")}</small></div><div class="queue-task-action"><span class="queue-status queue-status-${escapeHtml(task.Status)}">${labels[task.Status] || "未知状态"}</span><div class="queue-task-buttons">${action}<button type="button" class="queue-delete-button" onclick="removeDownloadQueueTask(${task.ID})" title="删除任务" aria-label="删除任务：${escapeHtml(task.Name || "未知歌曲")}"><i class="fa-solid fa-trash-can" aria-hidden="true"></i></button></div></div></article>`;
+        // reveal 按钮只在任务保存了真实本地路径时可用；直传任务 Path 为空、只有 RemotePath。
+        const hasLocalPath = ["success","skipped"].includes(task.Status) && !!String(task.Path || "").trim() && !String(task.Path).startsWith("WebDAV:");
+        const reveal = hasLocalPath ? `<button type="button" class="btn-pill queue-reveal-button" data-reveal-download-queue="${task.ID}" onclick="revealDownloadFile('queue',${task.ID})" title="打开文件目录" aria-label="打开文件目录：${escapeHtml(task.Name || "未知歌曲")}"><i class="fa-solid fa-folder-open" aria-hidden="true"></i><span class="download-action-label">打开文件目录</span></button>` : "";
+        // 路径展示：本地与云端并存时两行分别展示（RemotePath 为云端，Path 为本地）
+        const pathParts = [];
+        if (String(task.RemotePath || "").trim() !== "") pathParts.push(task.RemotePath);
+        if (String(task.Path || "").trim() !== "") pathParts.push(task.Path);
+        const detail = task.Error || task.Warning || (pathParts.join(" | ") || (task.Status === "downloading"
+          ? (webSettings.webdavEnabled && webSettings.webdavDirectOnly && (webSettings.webdavUrl || "").trim() !== ""
+            ? "WebDAV:" + (webSettings.webdavDir || "") + "/…"
+            : (task.Directory || "") + "/…")
+          : task.Directory || ""));
+        const detailHTML = String(detail).split(" | ").map((s) => escapeHtml(s)).join("<br>");
+        return `<article class="queue-task"><div class="queue-task-main"><strong>${escapeHtml(task.Name || "未知歌曲")}</strong><span>${escapeHtml(task.Artist || "未知歌手")} · ${escapeHtml(task.Source)}</span><small>${detailHTML}</small></div><div class="queue-task-action"><span class="queue-status queue-status-${escapeHtml(statusClass)}">${statusLabel}</span><div class="queue-task-buttons">${reveal}${action}<button type="button" class="queue-delete-button" onclick="removeDownloadQueueTask(${task.ID})" title="删除任务" aria-label="删除任务：${escapeHtml(task.Name || "未知歌曲")}"><i class="fa-solid fa-trash-can" aria-hidden="true"></i></button></div></div></article>`;
       }).join("") || '<div class="download-records-empty">暂无任务。选择歌曲后点击“批量下载”即可加入队列。</div>';
     }
     const pagination = document.getElementById("download-queue-pagination");
@@ -5242,6 +6517,93 @@ async function downloadQueueAction(id, action) {
     if (!response.ok || data.error) throw new Error(data.error || "操作失败");
     await loadDownloadQueue();
   } catch (error) { showToast("队列操作失败", error.message, "error", downloadNoticeDuration()); }
+}
+
+async function revealDownloadFile(kind, id) {
+  const numericID = Number(id);
+  if (!Number.isInteger(numericID) || numericID <= 0) return;
+  const endpoints = {
+    queue: `${API_ROOT}/api/downloads/queue/${numericID}/reveal`,
+    record: `${API_ROOT}/api/downloads/records/${numericID}/reveal`,
+  };
+  const url = endpoints[kind];
+  if (!url) return;
+
+  const button = document.querySelector(`[data-reveal-download-${kind}="${numericID}"]`);
+  if (button?.disabled) return;
+  if (button) {
+    button.disabled = true;
+    button.setAttribute("aria-busy", "true");
+  }
+  try {
+    const response = await fetch(url, {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        "X-Requested-With": "XMLHttpRequest",
+      },
+      body: "{}",
+    });
+    const payload = await response.json().catch(() => ({}));
+    if (!response.ok || payload.error) {
+      throw new Error(payload.error || "当前环境无法定位下载文件");
+    }
+    showToast("已在文件管理器中定位", payload.path || "下载文件", "success", 3500);
+  } catch (error) {
+    showToast(
+      "无法打开文件目录",
+      String(error?.message || error),
+      "error",
+      6000,
+    );
+  } finally {
+    if (button) {
+      button.disabled = false;
+      button.removeAttribute("aria-busy");
+    }
+  }
+}
+
+async function revealLocalMusicFileFromButton(button) {
+  const card = button?.closest(".song-card");
+  const id = String(card?.dataset.id || "").trim();
+  if (!id || button?.disabled) return;
+
+  button.disabled = true;
+  button.setAttribute("aria-busy", "true");
+  try {
+    const response = await fetch(
+      `${API_ROOT}/local_music/reveal?id=${encodeURIComponent(id)}`,
+      {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          "X-Requested-With": "XMLHttpRequest",
+        },
+        body: "{}",
+      },
+    );
+    const payload = await response.json().catch(() => ({}));
+    if (!response.ok || payload.error) {
+      throw new Error(payload.error || "当前环境无法定位本地音乐文件");
+    }
+    showToast(
+      "已在文件管理器中定位",
+      payload.path || card?.dataset.name || "本地音乐",
+      "success",
+      3500,
+    );
+  } catch (error) {
+    showToast(
+      "无法打开文件目录",
+      String(error?.message || error),
+      "error",
+      6000,
+    );
+  } finally {
+    button.disabled = false;
+    button.removeAttribute("aria-busy");
+  }
 }
 
 async function removeDownloadQueueTask(id) {
@@ -5345,7 +6707,7 @@ async function loadDownloadRecordsPage(page = 1) {
     }
 
     if (records.length === 0) {
-      if (listEl) listEl.innerHTML = '<div class="download-records-empty"><div><i class="fa-regular fa-clock"></i><br>暂无下载记录</div></div>';
+      if (listEl) listEl.innerHTML = '<div class="download-records-empty"><div><i class="fa-solid fa-download"></i><br>暂无下载记录</div></div>';
       return;
     }
 
@@ -5356,6 +6718,7 @@ async function loadDownloadRecordsPage(page = 1) {
         <th>来源</th>
         <th>状态</th>
         <th>时间</th>
+        <th class="download-record-actions-col">操作</th>
       </tr></thead><tbody>`;
 
     for (const r of records) {
@@ -5366,12 +6729,17 @@ async function loadDownloadRecordsPage(page = 1) {
           : { className: "is-failed", icon: "fa-xmark", label: "失败" };
       const errHint = r.Error ? ` title="${escapeHtml(r.Error)}"` : "";
       const time = r.CreatedAt ? new Date(r.CreatedAt).toLocaleString() : "";
+      // 直传 WebDAV 的记录没有本地文件路径，不显示「打开文件目录」
+      const reveal = ["success","skipped"].includes(r.Status) && r.LocalRevealable !== false && (String(r.RelPath || "").trim() !== "" || r.LocalRevealable === true)
+        ? `<button type="button" class="download-record-reveal" data-reveal-download-record="${r.ID}" onclick="revealDownloadFile('record',${r.ID})" title="打开文件目录" aria-label="打开文件目录：${escapeHtml(r.Name || "")}"><i class="fa-solid fa-folder-open" aria-hidden="true"></i><span class="download-action-label">打开文件目录</span></button>`
+        : '<span class="download-record-unavailable" title="没有可定位的下载文件">-</span>';
       html += `<tr${errHint}>
-        <td><div class="download-record-name">${escapeHtml(r.Name || "")}</div></td>
-        <td><div class="download-record-artist">${escapeHtml(r.Artist || "")}</div></td>
-        <td><span class="download-record-source">${escapeHtml(r.Source || "")}</span></td>
+        <td><div class="download-record-name" title="${escapeHtml(r.Name || "")}">${escapeHtml(r.Name || "")}</div></td>
+        <td><div class="download-record-artist" title="${escapeHtml(r.Artist || "")}">${escapeHtml(r.Artist || "")}</div></td>
+        <td><span class="download-record-source" title="${escapeHtml(r.Source || "")}">${escapeHtml(r.Source || "")}</span></td>
         <td><span class="download-record-status ${status.className}"><i class="fa-solid ${status.icon}"></i>${status.label}</span></td>
-        <td class="download-record-time">${escapeHtml(time)}</td>
+        <td class="download-record-time" title="${escapeHtml(time)}">${escapeHtml(time)}</td>
+        <td class="download-record-actions-col">${reveal}</td>
       </tr>`;
     }
 
@@ -5405,7 +6773,7 @@ async function clearDownloadRecords() {
     const listEl = document.getElementById("download-records-list");
     const paginationEl = document.getElementById("download-records-pagination");
     if (countEl) countEl.textContent = "已清空";
-    if (listEl) listEl.innerHTML = '<div class="download-records-empty"><div><i class="fa-regular fa-clock"></i><br>暂无下载记录</div></div>';
+    if (listEl) listEl.innerHTML = '<div class="download-records-empty"><div><i class="fa-solid fa-download"></i><br>暂无下载记录</div></div>';
     if (paginationEl) paginationEl.innerHTML = "";
     activeDownloadRecordsPage = 1;
   } catch (err) {
@@ -5588,7 +6956,7 @@ function playPlaybackHistoryItem(index) {
     cover: song.cover,
     lrc: lyricURLs.line,
     raw_lrc: lyricURLs.auto,
-    theme: "#10b981",
+    theme: normalizeWebColor(webSettings.accentColor, DEFAULT_ACCENT_COLOR),
     custom_id: song.id,
     source: song.source,
     duration: song.duration,
@@ -5769,7 +7137,7 @@ async function openLatestUpdatePage(target = "download") {
 let systemConfigLoadSequence = 0;
 let systemConfigLoadController = null;
 
-function setSystemConfigLoading(loading) {
+function setSystemConfigLoading(loading, loadingText = "正在加载设置...") {
   const modal = document.getElementById("cookieModal");
   const saveButton = document.getElementById("settings-save-button");
   if (modal) {
@@ -5778,7 +7146,44 @@ function setSystemConfigLoading(loading) {
   if (!saveButton) return;
   saveButton.disabled = loading;
   saveButton.setAttribute("aria-busy", String(loading));
-  saveButton.textContent = loading ? "正在加载设置..." : "保存设置";
+  saveButton.textContent = loading ? loadingText : "保存设置";
+}
+
+function syncSavedCookieBaselines(cookies = {}) {
+  document.querySelectorAll('input[id^="cookie-"]').forEach((input) => {
+    const source = String(input.id || "").replace(/^cookie-/, "");
+    const value = Object.prototype.hasOwnProperty.call(cookies, source)
+      ? String(cookies[source] ?? "")
+      : "";
+    input.value = value;
+    input.dataset.savedCookie = value;
+  });
+}
+
+function changedCookieAudioQualitySources(cookies = {}) {
+  const changed = new Set();
+  document.querySelectorAll('input[id^="cookie-"]').forEach((input) => {
+    const source = String(input.id || "")
+      .replace(/^cookie-/, "")
+      .trim()
+      .toLowerCase();
+    const value = String(cookies[source] ?? "");
+    const savedValue = String(input.dataset.savedCookie ?? "");
+    if (source && value.trim() && value !== savedValue) {
+      changed.add(source);
+    }
+  });
+  return [...changed];
+}
+
+function closeSystemConfig() {
+  systemConfigLoadController?.abort();
+  systemConfigLoadController = null;
+  systemConfigLoadSequence++;
+  endAppearancePreview();
+  const modal = document.getElementById("cookieModal");
+  if (modal) modal.style.display = "none";
+  setSystemConfigLoading(false);
 }
 
 async function openSystemConfig(initialTab = "general") {
@@ -5791,6 +7196,7 @@ async function openSystemConfig(initialTab = "general") {
   // Open from the cached settings immediately. Auto source switching can keep
   // the same-origin request slots busy, but it must not delay this dialog.
   if (modal) modal.style.display = "flex";
+  beginAppearancePreview(webSettings);
   bindSettingsTabs();
   setSettingsTab(initialTab);
   setSystemConfigLoading(true);
@@ -5807,19 +7213,16 @@ async function openSystemConfig(initialTab = "general") {
     const settings = await settingsResponse.json().catch(() => null);
     if (requestSequence !== systemConfigLoadSequence) return;
     if (handleConfigAuthResponse(cookiesResponse, cookies)) {
-      if (modal) modal.style.display = "none";
+      closeSystemConfig();
       return;
     }
     if (!cookiesResponse.ok || !settingsResponse.ok) {
       throw new Error("加载系统配置失败");
     }
     applyWebSettings(settings);
-    for (const [k, v] of Object.entries(cookies || {})) {
-      const el = document.getElementById(`cookie-${k}`);
-      if (el) el.value = v;
-    }
+    beginAppearancePreview(webSettings);
+    syncSavedCookieBaselines(cookies || {});
     bindSettingsTabs();
-    setSettingsTab(initialTab);
     setAuthFloatLoggedIn(true);
   } catch (error) {
     if (
@@ -5828,8 +7231,7 @@ async function openSystemConfig(initialTab = "general") {
     ) {
       return;
     }
-    if (modal) modal.style.display = "none";
-    applyWebSettings(webSettings);
+    closeSystemConfig();
     showToast("系统配置加载失败", error.message || "请稍后重试", "error");
   } finally {
     if (requestSequence === systemConfigLoadSequence) {
@@ -5860,6 +7262,8 @@ async function saveCookies() {
       downloadLyricsToLocal: !!document.getElementById(
         "setting-download-lyrics-to-local",
       )?.checked,
+      webdavDirectOnly: !!document.getElementById("setting-webdav-direct-only")
+        ?.checked,
       downloadDir: document.getElementById("setting-download-dir")?.value || "",
       downloadFilenameTemplate:
         document.getElementById("setting-download-filename-template")?.value ||
@@ -5869,6 +7273,8 @@ async function saveCookies() {
         document.getElementById("setting-download-tip-duration")?.value,
         DEFAULT_DOWNLOAD_TIP_DURATION,
       ),
+      defaultAudioQuality: normalizeAudioQuality(webSettings.defaultAudioQuality),
+      audioQualityDefaults: readAudioQualityDefaultsFromForm(),
       webdavEnabled: !!document.getElementById("setting-webdav-enabled")
         ?.checked,
       webdavUrl: document.getElementById("setting-webdav-url")?.value || "",
@@ -5880,6 +7286,8 @@ async function saveCookies() {
       disableFloatingLyrics: !document.getElementById(
         "setting-floating-lyrics",
       )?.checked,
+      bluetoothLyric: !!document.getElementById("setting-bluetooth-lyric")
+        ?.checked,
       webPageSize: parsePositiveInt(
         webPageSizeInput?.value,
         DEFAULT_WEB_PAGE_SIZE,
@@ -5930,6 +7338,34 @@ async function saveCookies() {
       lyricFontSize: normalizeLyricFontSize(
         document.getElementById("setting-lyric-font-size")?.value,
       ),
+      themeMode: normalizeThemeMode(
+        document.getElementById("setting-theme-mode")?.value,
+      ),
+      accentColor: normalizeWebColor(
+        document.getElementById("setting-accent-color")?.value,
+        DEFAULT_ACCENT_COLOR,
+      ),
+      lyricHighlightColor: normalizeWebColor(
+        document.getElementById("setting-lyric-highlight-color")?.value,
+        DEFAULT_LYRIC_HIGHLIGHT_COLOR,
+      ),
+      closeToTray: document.getElementById("setting-close-to-tray")
+        ? !!document.getElementById("setting-close-to-tray").checked
+        : webSettings.closeToTray,
+      autoStart: document.getElementById("setting-auto-start")
+        ? !!document.getElementById("setting-auto-start").checked
+        : webSettings.autoStart,
+      startMinimized: document.getElementById("setting-start-minimized")
+        ? !!document.getElementById("setting-start-minimized").checked
+        : webSettings.startMinimized,
+      lanControlEnabled: document.getElementById("setting-lan-control-enabled")
+        ? !!document.getElementById("setting-lan-control-enabled").checked
+        : webSettings.lanControlEnabled,
+      normalizePlaybackVolume: document.getElementById(
+        "setting-normalize-playback-volume",
+      )
+        ? !!document.getElementById("setting-normalize-playback-volume").checked
+        : webSettings.normalizePlaybackVolume,
     });
   } catch (error) {
     setShortcutCaptureStatus(error.message, true);
@@ -5941,26 +7377,55 @@ async function saveCookies() {
   document.querySelectorAll('input[id^="cookie-"]').forEach((input) => {
     data[input.id.replace("cookie-", "")] = input.value;
   });
+  const changedCookieSources = changedCookieAudioQualitySources(data);
 
+  setSystemConfigLoading(true, "正在探测可用音质...");
   try {
-    const [cookiesResponse, settingsResponse] = await Promise.all([
-      fetch(API_ROOT + "/cookies", {
+    const [cookiesResponse, settingsResponse] = await (async () => {
+      const cookiesResponse = await fetch(API_ROOT + "/cookies", {
         method: "POST",
         headers: {
           "Content-Type": "application/json",
           Accept: "application/json",
         },
         body: JSON.stringify(data),
-      }),
-      fetch(API_ROOT + "/settings", {
+      });
+      const cookiesPayload = await cookiesResponse.json().catch(() => null);
+      if (handleConfigAuthResponse(cookiesResponse, cookiesPayload)) {
+        return [cookiesResponse, null];
+      }
+      if (!cookiesResponse.ok) {
+        throw new Error(cookiesPayload?.error || "保存 Cookie 失败，请稍后重试");
+      }
+
+      const qualityResponse = await fetch(API_ROOT + "/settings", {
+        headers: {Accept: "application/json"},
+      });
+      const qualityPayload = await qualityResponse.json().catch(() => null);
+      if (!qualityResponse.ok) {
+        throw new Error(qualityPayload?.error || "读取可用音质失败");
+      }
+      applyAudioQualityRuntimeOptions(qualityPayload);
+      nextSettings.audioQualityDefaults =
+        applyHighestAvailableAudioQualityDefaults(
+          nextSettings.audioQualityDefaults,
+          changedCookieSources,
+        );
+      nextSettings.audioQualityDefaults = populateAudioQualityDefaults(
+        nextSettings.audioQualityDefaults,
+      );
+      nextSettings = normalizeWebSettings(nextSettings);
+
+      const settingsResponse = await fetch(API_ROOT + "/settings", {
         method: "POST",
         headers: {
           "Content-Type": "application/json",
           Accept: "application/json",
         },
         body: JSON.stringify(nextSettings),
-      }),
-    ]);
+      });
+      return [cookiesResponse, settingsResponse];
+    })();
     const cookiesPayload = await cookiesResponse.json().catch(() => null);
     const savedSettings = await settingsResponse.json().catch(() => null);
     if (
@@ -5985,10 +7450,31 @@ async function saveCookies() {
       await refreshCurrentPageContent({ scroll: false });
     }
     setAuthFloatLoggedIn(true);
-    alert("保存成功");
-    document.getElementById("cookieModal").style.display = "none";
+    syncSavedCookieBaselines(data);
+    const upgradedSourceLabels = changedCookieSources
+      .filter(
+        (source) =>
+          Object.prototype.hasOwnProperty.call(audioQualityOptions, source) &&
+          audioQualityOptions[source]?.length,
+      )
+      .map((source) => AUDIO_QUALITY_SOURCE_LABELS[source] || source);
+    showToast(
+      "设置已保存",
+      upgradedSourceLabels.length
+        ? `已将 ${upgradedSourceLabels.join("、")} 的默认音质切换为当前可用最高档位。`
+        : "Cookie 与设置已保存。",
+      "success",
+      5000,
+    );
   } catch (error) {
-    alert(error.message || "保存失败，请稍后重试");
+    showToast(
+      "保存失败",
+      error.message || "保存失败，请稍后重试",
+      "error",
+      6000,
+    );
+  } finally {
+    setSystemConfigLoading(false);
   }
 }
 
@@ -6132,8 +7618,8 @@ function floatPageNumClick() {
   input.style.textAlign = "center";
   input.style.fontSize = "13px";
   input.style.fontWeight = "700";
-  input.style.color = "#10b981";
-  input.style.border = "2px solid #10b981";
+  input.style.color = webSettings.accentColor;
+  input.style.border = `2px solid ${webSettings.accentColor}`;
   input.style.borderRadius = "6px";
   input.style.outline = "none";
   input.style.background = "white";
@@ -6170,6 +7656,7 @@ function floatPageNumClick() {
 let defaultDocumentTitle = document.title;
 let mediaSessionSyncTimer = 0;
 let mediaSessionSyncVersion = 0;
+let lastBluetoothLyricLine = "";
 const mediaSessionCoverCache = new Map();
 
 function mediaSessionControllerSupported() {
@@ -6188,6 +7675,35 @@ function getCurrentAPlayerAudio() {
   const index = ap.list.index;
   if (typeof index !== "number" || index < 0) return null;
   return ap.list.audios[index] || null;
+}
+
+function syncCurrentMediaDuration() {
+  const playerAudio = getCurrentAPlayerAudio();
+  const duration = Number(ap?.audio?.duration);
+  if (
+    !playerAudio ||
+    !Number.isFinite(duration) ||
+    duration <= 0 ||
+    duration > 24 * 60 * 60
+  ) {
+    return;
+  }
+
+  playerAudio.duration = duration;
+  const card = findSongCardById(getPlaybackCardID(playerAudio));
+  if (card) {
+    card.dataset.duration = String(duration);
+    card.dataset.sortDuration = String(Math.round(duration));
+    const tag = card.querySelector(".tag-duration");
+    if (tag) tag.textContent = formatDuration(duration);
+  }
+  if (
+    window.VideoGen?.data &&
+    window.VideoGen.data.id ===
+      String(playerAudio.custom_id || playerAudio.original_id || "")
+  ) {
+    window.VideoGen.data.duration = duration;
+  }
 }
 
 function getPlaybackCardID(audio) {
@@ -6370,6 +7886,33 @@ function shouldPreserveMediaSessionMetadata() {
   return !!ap?.list?.audios?.length;
 }
 
+// 车机蓝牙通常只读取系统媒体信息的 title/artist。开启后把当前歌词行放到
+// title，原歌曲信息放到 artist；默认关闭，避免影响普通媒体通知。
+function currentBluetoothLyricLine() {
+  if (!webSettings.bluetoothLyric) return "";
+  const node = document.querySelector(".aplayer-lrc-current");
+  if (!node) return "";
+  const text = String(node.textContent || "")
+    .replace(/\s+/g, " ")
+    .trim();
+  return text.length > 160 ? `${text.slice(0, 157)}...` : text;
+}
+
+function bluetoothLyricMediaArtist(audio) {
+  const name = String(audio?.name || "").trim();
+  const artist = String(audio?.artist || "").trim();
+  if (!name) return artist;
+  return artist ? `${name} - ${artist}` : name;
+}
+
+function syncBluetoothLyricMediaSession() {
+  if (!webSettings.bluetoothLyric) return;
+  const line = currentBluetoothLyricLine();
+  if (line === lastBluetoothLyricLine) return;
+  lastBluetoothLyricLine = line;
+  syncMediaSession();
+}
+
 function updateMediaSessionMetadata(audio = getCurrentAPlayerAudio()) {
   if (!mediaSessionControllerSupported()) return;
 
@@ -6389,9 +7932,10 @@ function updateMediaSessionMetadata(audio = getCurrentAPlayerAudio()) {
     return;
   }
 
+  const lyricLine = currentBluetoothLyricLine();
   const metadata = {
-    title: audio.name || "music-dl",
-    artist: audio.artist || "",
+    title: lyricLine || audio.name || "music-dl",
+    artist: lyricLine ? bluetoothLyricMediaArtist(audio) : audio.artist || "",
   };
 
   if (audio.album) {
@@ -6562,6 +8106,7 @@ function bindMediaSessionAudioEvents() {
   ["play", "pause"].forEach((eventName) => {
     ap.audio.addEventListener(eventName, syncState);
   });
+  ap.audio.addEventListener("timeupdate", syncBluetoothLyricMediaSession);
   ap.audio.addEventListener("loadedmetadata", () => {
     syncMediaSession();
     scheduleMediaSessionSync(getCurrentAPlayerAudio(), 180);
@@ -7020,7 +8565,7 @@ try {
     container: document.getElementById("aplayer"),
     fixed: true,
     autoplay: false,
-    theme: "#10b981",
+    theme: webSettings.accentColor,
     loop: "all",
     order: "list",
     preload: "metadata",
@@ -7040,6 +8585,10 @@ let scheduledPlaybackTimer = null;
 let scheduledPlaybackTicker = null;
 let scheduledPlaybackTriggering = false;
 let scheduledPlaybackPresetNextAt = 0;
+let scheduledPlaybackEditingPresetMinutes = 0;
+let scheduledPlaybackWaitingForTrackEnd = false;
+let scheduledPlaybackWaitingEndedHandler = null;
+let scheduledPlaybackWaitingTargetAt = 0;
 
 function parseScheduledPlaybackTime(value) {
   const match = String(value || "")
@@ -7072,7 +8621,12 @@ function normalizeScheduledPlayback(raw, now = Date.now()) {
   if (!parsed) return null;
   const nextAt = Number(raw.nextAt);
   if (!Number.isFinite(nextAt) || nextAt <= now) return null;
-  return { time: parsed.time, nextAt };
+  const presetMinutes = Number(raw.presetMinutes);
+  return {
+    time: parsed.time,
+    nextAt,
+    ...([5, 15, 30, 60].includes(presetMinutes) ? { presetMinutes } : {}),
+  };
 }
 
 function readScheduledPlayback() {
@@ -7150,10 +8704,27 @@ function formatScheduledPlaybackBadge(timestamp) {
   return `${totalSeconds}s`;
 }
 
+function syncScheduledPlaybackPresetButtons() {
+  const presetMinutes = Number(
+    scheduledPlaybackEditingPresetMinutes ||
+      scheduledPlayback?.presetMinutes ||
+      0,
+  );
+  document
+    .querySelectorAll("[data-scheduled-playback-minutes]")
+    .forEach((button) => {
+      const selected =
+        Number(button.dataset.scheduledPlaybackMinutes) === presetMinutes;
+      button.setAttribute("aria-pressed", String(selected));
+    });
+}
+
 function updateScheduledPlaybackUI() {
-  const active = Boolean(scheduledPlayback);
+  const waiting = scheduledPlaybackWaitingForTrackEnd;
+  const active = Boolean(scheduledPlayback) || waiting;
   const button = document.getElementById("scheduled-playback-toolbar-button");
   const badge = document.getElementById("scheduled-playback-toolbar-badge");
+  const status = document.querySelector(".scheduled-playback-status");
   const statusTitle = document.getElementById("scheduled-playback-status-title");
   const statusCopy = document.getElementById("scheduled-playback-status-copy");
   const activePanel = document.getElementById("scheduled-playback-active");
@@ -7164,35 +8735,60 @@ function updateScheduledPlaybackUI() {
 
   if (button) {
     button.classList.toggle("is-scheduled", active);
-    const label = active
-      ? `定时停止：${formatScheduledPlaybackDate(
-          scheduledPlayback.nextAt,
-        )}，还有 ${formatScheduledPlaybackCountdown(scheduledPlayback.nextAt)}`
-      : "定时停止";
+    button.classList.toggle("is-waiting", waiting);
+    button.setAttribute("aria-pressed", String(active));
+    const label = waiting
+      ? "定时停止：等待当前歌曲播放结束后暂停"
+      : active
+        ? "定时停止：" +
+          formatScheduledPlaybackDate(scheduledPlayback.nextAt) +
+          "，还有 " +
+          formatScheduledPlaybackCountdown(scheduledPlayback.nextAt)
+        : "定时停止";
     button.title = label;
     button.setAttribute("aria-label", label);
   }
   if (badge) {
     badge.hidden = !active;
-    badge.textContent = active
-      ? formatScheduledPlaybackBadge(scheduledPlayback.nextAt)
-      : "";
+    badge.textContent = waiting
+      ? "等待"
+      : active
+        ? formatScheduledPlaybackBadge(scheduledPlayback.nextAt)
+        : "";
   }
+  status?.classList.toggle("is-waiting", waiting);
   if (statusTitle && statusCopy) {
-    statusTitle.textContent = active ? "已设置定时停止" : "尚未设置定时停止";
-    statusCopy.textContent = active
-      ? `${formatScheduledPlaybackDate(scheduledPlayback.nextAt)}自动暂停播放`
-      : "选择时间后，播放器会在到点时自动暂停，播放清单会保留。";
+    statusTitle.textContent = waiting
+      ? "等待当前歌曲结束"
+      : active
+        ? "已设置定时停止"
+        : "尚未设置定时停止";
+    statusCopy.textContent = waiting
+      ? "定时时间已到；当前歌曲自然播放结束后将自动暂停。"
+      : active
+        ? formatScheduledPlaybackDate(scheduledPlayback.nextAt) +
+          "到达后，当前歌曲播放完毕再暂停"
+        : "选择时间后，到点时会等当前歌曲播放完毕再暂停，播放清单会保留。";
   }
   if (activePanel) activePanel.hidden = !active;
   if (activeTarget && activeCountdown && active) {
-    activeTarget.textContent = formatScheduledPlaybackDate(
-      scheduledPlayback.nextAt,
-    );
-    activeCountdown.textContent = `还有 ${formatScheduledPlaybackCountdown(
-      scheduledPlayback.nextAt,
-    )}`;
+    if (waiting) {
+      activeTarget.textContent = "等待当前歌曲播放结束";
+      activeCountdown.textContent = scheduledPlaybackWaitingTargetAt
+        ? "定时时间 " +
+          formatScheduledPlaybackDate(scheduledPlaybackWaitingTargetAt) +
+          " 已到"
+        : "播放停止后，定时任务结束";
+    } else {
+      activeTarget.textContent = formatScheduledPlaybackDate(
+        scheduledPlayback.nextAt,
+      );
+      activeCountdown.textContent =
+        "还有 " +
+        formatScheduledPlaybackCountdown(scheduledPlayback.nextAt);
+    }
   }
+  syncScheduledPlaybackPresetButtons();
 }
 
 function scheduleScheduledPlaybackWake() {
@@ -7219,9 +8815,23 @@ function checkScheduledPlayback() {
   void triggerScheduledPlayback();
 }
 
+function clearScheduledPlaybackWait() {
+  if (scheduledPlaybackWaitingEndedHandler && ap?.audio) {
+    ap.audio.removeEventListener(
+      "ended",
+      scheduledPlaybackWaitingEndedHandler,
+      true,
+    );
+  }
+  scheduledPlaybackWaitingEndedHandler = null;
+  scheduledPlaybackWaitingForTrackEnd = false;
+  scheduledPlaybackWaitingTargetAt = 0;
+}
+
 function triggerScheduledPlayback() {
   if (!scheduledPlayback || scheduledPlaybackTriggering) return;
   scheduledPlaybackTriggering = true;
+  const scheduledTargetAt = scheduledPlayback.nextAt;
   scheduledPlayback = null;
   persistScheduledPlayback();
   scheduleScheduledPlaybackWake();
@@ -7232,14 +8842,58 @@ function triggerScheduledPlayback() {
       throw new Error("播放器尚未准备好");
     }
     const wasPlaying = !ap.audio.paused && !ap.audio.ended;
-    ap.pause();
-    showToast(
-      wasPlaying ? "定时停止已执行" : "定时停止已触发",
-      wasPlaying ? "播放器已暂停，播放清单会保留。" : "播放器当前已经处于暂停状态。",
-      wasPlaying ? "success" : "info",
-      5000,
-    );
+    if (wasPlaying) {
+      clearScheduledPlaybackWait();
+      scheduledPlaybackWaitingForTrackEnd = true;
+      scheduledPlaybackWaitingTargetAt = scheduledTargetAt;
+      const audio = ap.audio;
+      const handleEnded = (event) => {
+        event.preventDefault();
+        event.stopImmediatePropagation();
+        audio.removeEventListener("ended", handleEnded, true);
+        scheduledPlaybackWaitingEndedHandler = null;
+        scheduledPlaybackWaitingForTrackEnd = false;
+        scheduledPlaybackWaitingTargetAt = 0;
+        try {
+          ap.pause();
+        } catch (_) {}
+        currentPlayingId = null;
+        window.currentPlayingId = null;
+        highlightCard(null);
+        syncAllPlayButtons();
+        syncTaskbarPlaybackState();
+        scheduleMediaSessionSync(getCurrentAPlayerAudio(), 180);
+        KaraokeLyrics.hide();
+        updateScheduledPlaybackUI();
+        showToast(
+          "定时停止已执行",
+          "当前歌曲已经播放完毕，播放器已暂停，播放清单会保留。",
+          "success",
+          5000,
+        );
+      };
+      scheduledPlaybackWaitingEndedHandler = handleEnded;
+      audio.addEventListener("ended", handleEnded, {
+        capture: true,
+        once: true,
+      });
+      showToast(
+        "等待当前歌曲结束",
+        "定时时间已到；当前歌曲播放结束后会自动暂停。",
+        "info",
+        5000,
+      );
+    } else {
+      ap.pause();
+      showToast(
+        "定时停止已触发",
+        "播放器当前已经处于暂停状态。",
+        "info",
+        5000,
+      );
+    }
   } catch (error) {
+    clearScheduledPlaybackWait();
     showToast(
       "定时停止失败",
       error?.message || "无法暂停播放器，请手动点击暂停按钮。",
@@ -7269,15 +8923,25 @@ function applyScheduledPlaybackPreset(minutes) {
   const input = document.getElementById("scheduled-playback-time");
   if (!input) return;
   scheduledPlaybackPresetNextAt = target.getTime();
+  scheduledPlaybackEditingPresetMinutes = duration;
   input.value = `${String(target.getHours()).padStart(2, "0")}:${String(
     target.getMinutes(),
   ).padStart(2, "0")}`;
+  document
+    .querySelectorAll("[data-scheduled-playback-minutes]")
+    .forEach((button) => {
+      button.setAttribute(
+        "aria-pressed",
+        String(Number(button.dataset.scheduledPlaybackMinutes) === duration),
+      );
+    });
 }
 
 function openScheduledPlaybackModal() {
   const modal = document.getElementById("scheduledPlaybackModal");
   const timeInput = document.getElementById("scheduled-playback-time");
   scheduledPlaybackPresetNextAt = 0;
+  scheduledPlaybackEditingPresetMinutes = 0;
   if (timeInput) {
     timeInput.value =
       scheduledPlayback?.time || timeInput.value || defaultScheduledPlaybackTime();
@@ -7304,18 +8968,28 @@ function saveScheduledPlayback(event) {
     scheduledPlaybackPresetNextAt > Date.now()
       ? scheduledPlaybackPresetNextAt
       : nextScheduledPlaybackTimestamp(parsed.time);
+  const selectedPreset = Array.from(
+    document.querySelectorAll("[data-scheduled-playback-minutes]"),
+  ).find((button) => button.getAttribute("aria-pressed") === "true");
+  const presetMinutes =
+    scheduledPlaybackPresetNextAt > Date.now() && selectedPreset
+      ? Number(selectedPreset.dataset.scheduledPlaybackMinutes)
+      : 0;
   scheduledPlayback = {
     time: parsed.time,
     nextAt,
+    ...(presetMinutes > 0 ? { presetMinutes } : {}),
   };
   scheduledPlaybackPresetNextAt = 0;
+  scheduledPlaybackEditingPresetMinutes = 0;
   persistScheduledPlayback();
   scheduleScheduledPlaybackWake();
   updateScheduledPlaybackUI();
   closeScheduledPlaybackModal();
   showToast(
     "定时停止已设置",
-    `${formatScheduledPlaybackDate(scheduledPlayback.nextAt)}自动暂停播放。请保持页面运行。`,
+    formatScheduledPlaybackDate(scheduledPlayback.nextAt) +
+      "到达后，当前歌曲播放完毕再暂停。请保持页面运行。",
     "success",
     5000,
   );
@@ -7323,8 +8997,10 @@ function saveScheduledPlayback(event) {
 }
 
 function cancelScheduledPlayback(showFeedback = true) {
+  clearScheduledPlaybackWait();
   scheduledPlayback = null;
   scheduledPlaybackPresetNextAt = 0;
+  scheduledPlaybackEditingPresetMinutes = 0;
   persistScheduledPlayback();
   scheduleScheduledPlaybackWake();
   updateScheduledPlaybackUI();
@@ -7357,10 +9033,14 @@ function initializeScheduledPlayback() {
     });
 
   document
-    .getElementById("scheduled-playback-time")
-    ?.addEventListener("input", () => {
-      scheduledPlaybackPresetNextAt = 0;
-    });
+      .getElementById("scheduled-playback-time")
+      ?.addEventListener("input", () => {
+        scheduledPlaybackPresetNextAt = 0;
+        scheduledPlaybackEditingPresetMinutes = 0;
+        document
+          .querySelectorAll("[data-scheduled-playback-minutes]")
+          .forEach((button) => button.setAttribute("aria-pressed", "false"));
+      });
 
   document.addEventListener("visibilitychange", () => {
     if (!document.hidden) checkScheduledPlayback();
@@ -7379,7 +9059,10 @@ function initializeScheduledPlayback() {
 window.musicDlScheduledStop = {
   open: openScheduledPlaybackModal,
   cancel: cancelScheduledPlayback,
-  getState: () => (scheduledPlayback ? { ...scheduledPlayback } : null),
+  getState: () => ({
+    schedule: scheduledPlayback ? { ...scheduledPlayback } : null,
+    waitingForTrackEnd: scheduledPlaybackWaitingForTrackEnd,
+  }),
 };
 
 initializeScheduledPlayback();
@@ -7401,6 +9084,176 @@ document.addEventListener("pointerdown", resumeVideoGenAudioRouting, {
 document.addEventListener("keydown", resumeVideoGenAudioRouting, {
   capture: true,
 });
+
+const VOLUME_NORM_TARGET_RMS = 0.16;
+const VOLUME_NORM_SILENCE_RMS = 0.008;
+const VOLUME_NORM_MIN_GAIN = 0.35;
+const VOLUME_NORM_MAX_GAIN = 3.0;
+const VOLUME_NORM_TICK_MS = 100;
+const VOLUME_NORM_CACHE_LIMIT = 200;
+
+let volumeNormTimer = null;
+let volumeNormBuffer = null;
+let volumeNormTrackKey = "";
+let volumeNormEmaRms = 0;
+let volumeNormSamples = 0;
+let volumeNormCurrentGain = 1;
+const volumeNormTrackGainCache = new Map();
+
+function currentVolumeNormTrackKey() {
+  const audio = getCurrentAPlayerAudio();
+  if (!audio) return "";
+  const id = String(audio.custom_id || audio.original_id || "").trim();
+  const source = String(audio.source || audio.original_source || "").trim();
+  if (id || source) return `${source}:${id}`;
+  return String(audio.url || ap?.audio?.currentSrc || "").trim();
+}
+
+function resetVolumeNormalizerForTrack(trackKey) {
+  volumeNormTrackKey = trackKey || "";
+  volumeNormEmaRms = 0;
+  volumeNormSamples = 0;
+  const cached = trackKey ? volumeNormTrackGainCache.get(trackKey) : null;
+  volumeNormCurrentGain =
+    typeof cached === "number" && Number.isFinite(cached) ? cached : 1;
+  if (
+    webSettings.normalizePlaybackVolume &&
+    window.VideoGen &&
+    typeof window.VideoGen.setNormalizationGain === "function"
+  ) {
+    window.VideoGen.setNormalizationGain(volumeNormCurrentGain, 0.16);
+  }
+}
+
+function rememberVolumeNormTrackGain(trackKey, gain) {
+  if (!trackKey || !Number.isFinite(gain)) return;
+  if (
+    !volumeNormTrackGainCache.has(trackKey) &&
+    volumeNormTrackGainCache.size >= VOLUME_NORM_CACHE_LIMIT
+  ) {
+    const oldest = volumeNormTrackGainCache.keys().next().value;
+    if (oldest !== undefined) volumeNormTrackGainCache.delete(oldest);
+  }
+  volumeNormTrackGainCache.set(trackKey, gain);
+}
+
+function measureAnalyserRMS(analyser) {
+  if (!analyser) return 0;
+  const size = analyser.fftSize || 2048;
+  if (!volumeNormBuffer || volumeNormBuffer.length !== size) {
+    volumeNormBuffer = new Float32Array(size);
+  }
+  if (typeof analyser.getFloatTimeDomainData === "function") {
+    analyser.getFloatTimeDomainData(volumeNormBuffer);
+  } else {
+    const bytes = new Uint8Array(size);
+    analyser.getByteTimeDomainData(bytes);
+    for (let i = 0; i < size; i++) {
+      volumeNormBuffer[i] = (bytes[i] - 128) / 128;
+    }
+  }
+  let sumSquares = 0;
+  for (let i = 0; i < size; i++) {
+    const sample = volumeNormBuffer[i];
+    sumSquares += sample * sample;
+  }
+  return Math.sqrt(sumSquares / size);
+}
+
+function stepPlaybackVolumeNormalizer() {
+  if (!webSettings.normalizePlaybackVolume) return;
+  const videoGen = window.VideoGen;
+  if (!videoGen || !ap?.audio || ap.audio.paused || ap.audio.ended) return;
+
+  if (!videoGen._audioRoutingConnected && typeof videoGen.prepareAudioRouting === "function") {
+    videoGen.prepareAudioRouting({ resume: true });
+  }
+  if (!videoGen.analyser || typeof videoGen.setNormalizationGain !== "function") {
+    return;
+  }
+
+  const trackKey = currentVolumeNormTrackKey();
+  if (trackKey !== volumeNormTrackKey) {
+    resetVolumeNormalizerForTrack(trackKey);
+  }
+
+  const mediaVolume = ap.audio.muted ? 0 : Number(ap.audio.volume);
+  if (!Number.isFinite(mediaVolume) || mediaVolume < 0.02) return;
+
+  const measuredRms = measureAnalyserRMS(videoGen.analyser);
+  const sourceRms = measuredRms / mediaVolume;
+  if (!Number.isFinite(sourceRms) || sourceRms < VOLUME_NORM_SILENCE_RMS) {
+    return;
+  }
+
+  volumeNormSamples += 1;
+  const fastLock = volumeNormSamples <= 15;
+  const alpha = fastLock ? 0.28 : 0.06;
+  volumeNormEmaRms =
+    volumeNormEmaRms > 0
+      ? volumeNormEmaRms * (1 - alpha) + sourceRms * alpha
+      : sourceRms;
+
+  const desiredGain = Math.min(
+    VOLUME_NORM_MAX_GAIN,
+    Math.max(VOLUME_NORM_MIN_GAIN, VOLUME_NORM_TARGET_RMS / volumeNormEmaRms),
+  );
+  volumeNormCurrentGain = desiredGain;
+  videoGen.setNormalizationGain(desiredGain, fastLock ? 0.25 : 0.85);
+  if (volumeNormSamples >= 25 && trackKey) {
+    rememberVolumeNormTrackGain(trackKey, desiredGain);
+  }
+}
+
+function syncPlaybackVolumeNormalizer() {
+  const enabled = !!webSettings.normalizePlaybackVolume;
+  const videoGen = window.VideoGen;
+  if (videoGen && typeof videoGen.setVolumeNormalizationEnabled === "function") {
+    videoGen.setVolumeNormalizationEnabled(enabled);
+  }
+  if (enabled) {
+    const trackKey = currentVolumeNormTrackKey();
+    if (trackKey !== volumeNormTrackKey) {
+      resetVolumeNormalizerForTrack(trackKey);
+    } else if (
+      videoGen &&
+      typeof videoGen.setNormalizationGain === "function"
+    ) {
+      videoGen.setNormalizationGain(volumeNormCurrentGain, 0.2);
+    }
+    if (!volumeNormTimer) {
+      volumeNormTimer = setInterval(
+        stepPlaybackVolumeNormalizer,
+        VOLUME_NORM_TICK_MS,
+      );
+    }
+  } else {
+    if (volumeNormTimer) {
+      clearInterval(volumeNormTimer);
+      volumeNormTimer = null;
+    }
+  }
+}
+
+if (ap?.audio) {
+  ap.audio.addEventListener("loadedmetadata", () => {
+    const trackKey = currentVolumeNormTrackKey();
+    if (trackKey !== volumeNormTrackKey) {
+      resetVolumeNormalizerForTrack(trackKey);
+    }
+  });
+  ap.audio.addEventListener("play", () => {
+    if (webSettings.normalizePlaybackVolume) {
+      syncPlaybackVolumeNormalizer();
+    }
+  });
+}
+if (ap && typeof ap.on === "function") {
+  ap.on("listswitch", () => {
+    resetVolumeNormalizerForTrack(currentVolumeNormTrackKey());
+  });
+}
+syncPlaybackVolumeNormalizer();
 
 let lastTaskbarPlaybackState = "";
 
@@ -7506,11 +9359,64 @@ function syncPlayerTrackActions(player) {
   }
 }
 
+function ensureAplayerVolumeTooltip(player) {
+  const volumeWrap = player?.querySelector(".aplayer-volume-wrap");
+  const barWrap = volumeWrap?.querySelector(".aplayer-volume-bar-wrap");
+  const bar = barWrap?.querySelector(".aplayer-volume-bar");
+  if (!volumeWrap || !barWrap || !bar) return;
+
+  let tooltip = barWrap.querySelector(".aplayer-volume-tooltip");
+  if (!tooltip) {
+    tooltip = document.createElement("span");
+    tooltip.className = "aplayer-volume-tooltip";
+    tooltip.setAttribute("aria-hidden", "true");
+    tooltip.textContent = Math.round((Number(ap?.audio?.volume) || 0) * 100) + "%";
+    barWrap.appendChild(tooltip);
+  }
+  if (barWrap.dataset.volumeTooltipBound === "1") return;
+  barWrap.dataset.volumeTooltipBound = "1";
+
+  let pointerId = null;
+  const updateTooltip = (event) => {
+    const rect = bar.getBoundingClientRect();
+    if (!rect.height) return;
+    const ratio = Math.min(
+      1,
+      Math.max(0, 1 - (event.clientY - rect.top) / rect.height),
+    );
+    tooltip.textContent = Math.round(ratio * 100) + "%";
+  };
+  const finishVolumeDrag = (event) => {
+    if (pointerId !== null && event.pointerId !== pointerId) return;
+    if (barWrap.hasPointerCapture?.(event.pointerId)) {
+      barWrap.releasePointerCapture(event.pointerId);
+    }
+    pointerId = null;
+    volumeWrap.classList.remove("is-adjusting");
+  };
+
+  barWrap.addEventListener("pointerdown", (event) => {
+    if (event.button !== 0) return;
+    pointerId = event.pointerId;
+    volumeWrap.classList.add("is-adjusting");
+    barWrap.setPointerCapture?.(event.pointerId);
+    updateTooltip(event);
+  });
+  barWrap.addEventListener("pointermove", (event) => {
+    if (pointerId === null || event.pointerId !== pointerId) return;
+    updateTooltip(event);
+  });
+  barWrap.addEventListener("pointerup", finishVolumeDrag);
+  barWrap.addEventListener("pointercancel", finishVolumeDrag);
+  barWrap.addEventListener("lostpointercapture", finishVolumeDrag);
+}
+
 function syncPlayerTrackControls() {
   const player = document.querySelector(".aplayer.aplayer-fixed");
   const hasTracks = Boolean(ap?.list?.audios?.length);
   player?.classList.toggle("is-empty", !hasTracks);
   if (!player) return;
+  ensureAplayerVolumeTooltip(player);
   syncPlayerTrackActions(player);
   syncPlaybackQueueControls(player);
 
@@ -7838,24 +9744,63 @@ syncTaskbarPlaybackState();
 const PLAYER_SPEEDS = Object.freeze([
   0.5, 0.75, 1, 1.25, 1.5, 1.75, 2, 2.25, 2.5, 2.75, 3,
 ]);
+const PLAYER_SPEED_MARKS = Object.freeze([0.5, 1, 1.5, 2, 2.5, 3]);
 let playerSpeed = (() => {
   const saved = Number(localStorage.getItem("musicdl:playbackRate"));
   return PLAYER_SPEEDS.includes(saved) ? saved : 1;
 })();
 
 window.PLAYER_SPEEDS = PLAYER_SPEEDS;
+window.PLAYER_SPEED_MARKS = PLAYER_SPEED_MARKS;
 window.playerSpeed = playerSpeed;
 window.getPlayerPlaybackRate = () => playerSpeed;
 
+function playerSpeedProgress(rate) {
+  const index = PLAYER_SPEEDS.indexOf(Number(rate));
+  if (index < 0 || PLAYER_SPEEDS.length < 2) return 0;
+  return (index / (PLAYER_SPEEDS.length - 1)) * 100;
+}
+
+function playerSpeedScaleMarkup(className) {
+  const min = PLAYER_SPEEDS[0];
+  const max = PLAYER_SPEEDS[PLAYER_SPEEDS.length - 1];
+  const range = max - min;
+  return (
+    `<div class="${className}" aria-hidden="true">` +
+    PLAYER_SPEED_MARKS.map((rate) => {
+      const position = range > 0 ? ((rate - min) / range) * 100 : 0;
+      return `<span style="--speed-position:${position}%">${rate}x</span>`;
+    }).join("") +
+    "</div>"
+  );
+}
+
+window.playerSpeedScaleMarkup = playerSpeedScaleMarkup;
+
 function applyPlayerPlaybackRate(rate) {
-  if (!ap?.audio) return;
   const normalized = Number(rate) || 1;
-  ap.audio.playbackRate = normalized;
+  if (ap?.audio) {
+    ap.audio.playbackRate = normalized;
+  }
   if (window.VideoGen?.isLocalAudio && window.VideoGen?.localAudio) {
     window.VideoGen.localAudio.playbackRate = normalized;
   }
   const btn = document.querySelector(".player-speed-btn");
   if (btn) btn.textContent = `${normalized}x`;
+  const speedIndex = Math.max(0, PLAYER_SPEEDS.indexOf(normalized));
+  const speedProgress = playerSpeedProgress(normalized);
+  document
+    .querySelectorAll(".player-speed-slider, #vg-speed-slider")
+    .forEach((slider) => {
+      slider.value = String(speedIndex);
+      slider.style.setProperty("--speed-progress", `${speedProgress}%`);
+      slider.setAttribute("aria-valuetext", `${normalized}x`);
+    });
+  document
+    .querySelectorAll(".player-speed-value, #vg-speed-value")
+    .forEach((output) => {
+      output.textContent = `${normalized}x`;
+    });
   document.querySelectorAll(".player-speed-option").forEach((option) => {
     option.classList.toggle(
       "active",
@@ -7872,7 +9817,9 @@ function applyPlayerPlaybackRate(rate) {
       );
     },
   );
-  syncMediaSession();
+  if (ap?.audio) {
+    syncMediaSession();
+  }
 }
 
 function setPlayerPlaybackRate(rate) {
@@ -7919,12 +9866,17 @@ window.applyPlayerPlaybackRate = applyPlayerPlaybackRate;
     const menu = document.createElement("div");
     menu.className = "player-speed-menu";
     menu.hidden = true;
-    menu.innerHTML = PLAYER_SPEEDS.map(
-      (rate) =>
-        `<button type="button" class="player-speed-option${
-          rate === playerSpeed ? " active" : ""
-        }" data-rate="${rate}">${rate}x</button>`,
-    ).join("");
+    menu.innerHTML =
+      '<div class="player-speed-header"><span>播放速度</span>' +
+      '<output class="player-speed-value">' +
+      playerSpeed +
+      'x</output></div>' +
+      '<input class="player-speed-slider" type="range" min="0" max="' +
+      (PLAYER_SPEEDS.length - 1) +
+      '" step="1" value="' +
+      Math.max(0, PLAYER_SPEEDS.indexOf(playerSpeed)) +
+      '" aria-label="播放速度">' +
+      playerSpeedScaleMarkup("player-speed-scale");
 
     button.addEventListener("click", (event) => {
       event.stopPropagation();
@@ -7935,11 +9887,11 @@ window.applyPlayerPlaybackRate = applyPlayerPlaybackRate;
 
     menu.addEventListener("click", (event) => {
       event.stopPropagation();
-      const option = event.target.closest(".player-speed-option");
-      if (!option) return;
-      setPlayerPlaybackRate(Number(option.dataset.rate));
-      menu.hidden = true;
-      button.setAttribute("aria-expanded", "false");
+    });
+    const slider = menu.querySelector(".player-speed-slider");
+    slider?.addEventListener("input", () => {
+      const rate = PLAYER_SPEEDS[Number(slider.value)];
+      if (rate) setPlayerPlaybackRate(rate);
     });
 
     document.addEventListener("click", (event) => {
@@ -7972,9 +9924,11 @@ if (ap?.audio) {
   ap.audio.addEventListener("timeupdate", () => KaraokeLyrics.update());
   ap.audio.addEventListener("seeked", () => KaraokeLyrics.update());
   ap.audio.addEventListener("loadedmetadata", () => {
+    syncCurrentMediaDuration();
     KaraokeLyrics.load(getCurrentAPlayerAudio());
     applyPlayerPlaybackRate(playerSpeed);
   });
+  ap.audio.addEventListener("durationchange", syncCurrentMediaDuration);
   ap.audio.addEventListener("emptied", () => {
     applyPlayerPlaybackRate(playerSpeed);
   });
@@ -8671,7 +10625,7 @@ function playbackEntryFromSong(song) {
   return {
     name:playback.name, artist:playback.artist, album:playback.album || "",
     url:buildStreamURL(playback.id, playback.source, playback.name, playback.artist, playback.album || "", playback.cover || "", playback.extra || ""),
-    cover:song.cover || "", lrc:lyrics.line, raw_lrc:lyrics.auto, theme:"#10b981",
+    cover:song.cover || "", lrc:lyrics.line, raw_lrc:lyrics.auto, theme:webSettings.accentColor,
     custom_id:playback.id, original_id:song.id, original_source:song.source,
     source:playback.source, duration:playback.duration || 0, extra:playback.extra || "",
   };
@@ -9080,7 +11034,7 @@ function getSelectedSongs() {
         cover: song.cover,
         lrc: lyricURLs.line,
         raw_lrc: lyricURLs.auto,
-        theme: "#10b981",
+        theme: webSettings.accentColor,
       });
     }
   });
@@ -9969,10 +11923,13 @@ async function downloadWholeCollection(button) {
     const response = await fetch(`${API_ROOT}/api/downloads/queue/container`, {
       method: "POST",
       headers: {"Content-Type":"application/json", "X-Requested-With":"XMLHttpRequest"},
-      body: JSON.stringify({request_id:createDownloadRequestID(),kind:button.dataset.containerKind,id:button.dataset.containerId,source:button.dataset.containerSource || "",link:button.dataset.containerLink || "",embed:!!webSettings.embedDownload}),
+      body: JSON.stringify({request_id:createDownloadRequestID(),kind:button.dataset.containerKind,id:button.dataset.containerId,source:button.dataset.containerSource || "",link:button.dataset.containerLink || "",creator:button.dataset.creator || "",embed:!!webSettings.embedDownload}),
     });
-    const data = await response.json();
-    if (!response.ok || data.error) throw new Error(data.error || "加入队列失败");
+    const data = await response.json().catch(() => null);
+    if (handleLocalDownloadAuthResponse(response, data)) {
+      throw new Error((data && data.error) || "请先登录后再下载到本地目录");
+    }
+    if (!response.ok || !data || data.error) throw new Error((data && data.error) || "加入队列失败");
     const skippedInvalid = Number(data.skipped_invalid) || 0;
     const skippedSongs = Array.isArray(data.skipped_songs) ? data.skipped_songs.filter(Boolean) : [];
     let skippedInvalidText = "";
